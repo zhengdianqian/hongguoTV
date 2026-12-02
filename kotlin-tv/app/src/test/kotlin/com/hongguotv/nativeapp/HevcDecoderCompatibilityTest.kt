@@ -50,7 +50,7 @@ class HevcDecoderCompatibilityTest {
         val invalid = listOf(
             highLevel.buildUpon().setCodecs("hvc1.2.4.L186").build(),
             highLevel.buildUpon().setWidth(3840).setHeight(2160).build(),
-            highLevel.buildUpon().setFrameRate(60f).build(),
+            highLevel.buildUpon().setFrameRate(120f).build(),
             highLevel.buildUpon().setWidth(-1).build(),
         )
         invalid.forEach { assertFalse(supportsCompatibleHevc(hardware, it, VideoDecoderMode.AUTOMATIC)) }

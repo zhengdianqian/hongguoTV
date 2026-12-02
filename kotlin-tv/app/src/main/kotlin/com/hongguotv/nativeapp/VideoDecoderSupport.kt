@@ -45,7 +45,9 @@ internal fun videoDecoderCandidates(
 internal fun supportsCompatibleHevc(codec: MediaCodecInfo, format: Format, mode: VideoDecoderMode): Boolean {
     if (mode == VideoDecoderMode.SOFTWARE_ONLY) return false
     // 自动回退与兼容硬解共用同一判定：驱动支持就优先硬解，避免「明明能硬解却软解」。
-    return supportsHevcWithoutLevel(codec, format)
+    // 缺失帧率时按 30fps 交给驱动能力判定，不能因此直接判定为软解。
+    val normalized = if (format.frameRate <= 0) format.buildUpon().setFrameRate(30f).build() else format
+    return supportsHevcWithoutLevel(codec, normalized)
 }
 
 internal data class VideoDecoderSupport(val playable: Boolean, val softwareOnly: Boolean)
