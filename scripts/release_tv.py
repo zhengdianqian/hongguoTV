@@ -110,17 +110,22 @@ def api(endpoint, *args):
     return json.loads(run('gh', 'api', f'repos/{REPOSITORY}/{endpoint}', *args))
 
 
-def release_including_draft(tag):
-    # GitHub's /releases/tags/{tag} endpoint only resolves published releases.
-    # Authenticated release listings include drafts, including older recovery drafts.
-    page = 1
-    while True:
-        batch = api(f'releases?per_page=100&page={page}')
-        found = next((release for release in batch if release['tag_name'] == tag), None)
-        if found is not None:
-            return found
-        require(len(batch) == 100, 'Release missing from authenticated release listing')
-        page += 1
+def release_including_draft(tag, required=True):
+    # 实测：/releases 列表和 /releases/tags/{tag} 都不返回草稿，
+    # 只有 GraphQL release(tagName:) 与 /releases/{id} 能读到草稿。
+    # 因此先按标签取 published，再退回 GraphQL 取 databaseId 后按 ID 读取。
+    try:
+        return api('releases/tags/' + tag)
+    except subprocess.CalledProcessError:
+        pass
+    owner, name = REPOSITORY.split('/')
+    query = ('query($owner: String!, $name: String!, $tag: String!) {'
+             ' repository(owner: $owner, name: $name) { release(tagName: $tag) { databaseId } } }')
+    result = json.loads(run('gh', 'api', 'graphql', '-f', 'query=' + query,
+                            '-f', 'owner=' + owner, '-f', 'name=' + name, '-f', 'tag=' + tag))
+    found = ((result.get('data') or {}).get('repository') or {}).get('release')
+    require(found is not None or not required, 'Release missing from repository')
+    return api('releases/' + str(found['databaseId'])) if found else None
 
 
 # Explicit filenames prevent an old single-APK build from being published by accident.
@@ -259,6 +264,8 @@ def publish(tag, local=False):
     if published:
         latest = api('releases/latest')
         require(released_native_version(latest['tag_name']) < version_tuple(tag), 'Latest cannot go backwards')
+    # 列表接口不含草稿；失败重跑时要按标签找回已存在的草稿，避免重复创建。
+    existing = existing or release_including_draft(tag, required=False)
     notes = ROOT / 'outputs/release-notes.md'
     if existing:
         require(existing['target_commitish'] == data['sourceCommit'], 'Draft belongs to a different commit')

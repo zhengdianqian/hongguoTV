@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -238,7 +239,7 @@ class ReleaseContractTest(unittest.TestCase):
 
     def test_draft_different_commit_cannot_be_replaced(self):
         release = dict(tag_name=self.tag, draft=True, target_commitish='b' * 40)
-        with patch.dict(r.os.environ, GITHUB_REPOSITORY=r.REPOSITORY, GITHUB_REF='refs/tags/' + self.tag), patch.object(r, 'prepare', return_value=(self.manifest(), [])), patch.object(r, 'run', return_value=json.dumps([[release]])) as run, self.assertRaises(ValueError):
+        with patch.dict(r.os.environ, GITHUB_REPOSITORY=r.REPOSITORY, GITHUB_REF='refs/tags/' + self.tag), patch.object(r, 'prepare', return_value=(self.manifest(), [])), patch.object(r, 'run', return_value=json.dumps([[]])) as run, patch.object(r, 'release_including_draft', return_value=release), self.assertRaises(ValueError):
             r.publish(self.tag)
         self.assertEqual(1, run.call_count)
 
@@ -249,21 +250,34 @@ class ReleaseContractTest(unittest.TestCase):
             r.publish(self.tag)
         self.assertEqual(2, run.call_count)
 
-    def test_draft_readback_uses_paginated_authenticated_listing(self):
+    def test_published_release_reads_by_tag(self):
+        release = dict(id=7, tag_name=self.tag, draft=False)
+        with patch.object(r, 'api', return_value=release) as api:
+            self.assertEqual(release, r.release_including_draft(self.tag))
+            self.assertEqual(['releases/tags/' + self.tag], [call.args[0] for call in api.call_args_list])
+
+    def test_draft_readback_uses_graphql_id_because_lists_hide_drafts(self):
+        # 线上实测：草稿不会出现在 /releases 列表，也不会被 /releases/tags/{tag} 找到。
         draft = dict(id=7, tag_name=self.tag, draft=True, assets=[])
-        page = [dict(tag_name=f'other-{i}') for i in range(100)]
-        with patch.object(r, 'api', side_effect=[page, [draft]]) as api:
+        graphql = json.dumps(dict(data=dict(repository=dict(release=dict(databaseId=7)))))
+        with patch.object(r, 'api', side_effect=[subprocess.CalledProcessError(1, 'gh'), draft]) as api, \
+                patch.object(r, 'run', return_value=graphql) as run:
             self.assertEqual(draft, r.release_including_draft(self.tag))
-            self.assertEqual(['releases?per_page=100&page=1', 'releases?per_page=100&page=2'],
-                             [call.args[0] for call in api.call_args_list])
+            self.assertEqual(['releases/tags/' + self.tag, 'releases/7'], [call.args[0] for call in api.call_args_list])
+            self.assertIn('graphql', run.call_args.args)
 
     def test_missing_draft_fails_closed(self):
-        with patch.object(r, 'api', return_value=[]), self.assertRaises(ValueError):
+        graphql = json.dumps(dict(data=dict(repository=dict(release=None))))
+        with patch.object(r, 'api', side_effect=subprocess.CalledProcessError(1, 'gh')), \
+                patch.object(r, 'run', return_value=graphql), self.assertRaises(ValueError):
             r.release_including_draft(self.tag)
+        with patch.object(r, 'api', side_effect=subprocess.CalledProcessError(1, 'gh')), \
+                patch.object(r, 'run', return_value=graphql):
+            self.assertIsNone(r.release_including_draft(self.tag, required=False))
 
     def test_draft_recovery_validates_before_publishing(self):
         release = dict(tag_name=self.tag, draft=True, target_commitish='a' * 40, assets=[])
-        with patch.dict(r.os.environ, GITHUB_REPOSITORY=r.REPOSITORY, GITHUB_REF='refs/tags/' + self.tag), patch.object(r, 'prepare', return_value=(self.manifest(), [])), patch.object(r, 'run', side_effect=[json.dumps([[release]]), '', '']) as run, patch.object(r, 'api', side_effect=[[dict(tag_name=self.tag, draft=True, assets=[])], dict(draft=False, assets=[]), dict(tag_name=self.tag)]), patch.object(r, 'verify_assets') as verify:
+        with patch.dict(r.os.environ, GITHUB_REPOSITORY=r.REPOSITORY, GITHUB_REF='refs/tags/' + self.tag), patch.object(r, 'prepare', return_value=(self.manifest(), [])), patch.object(r, 'release_including_draft', return_value=release), patch.object(r, 'run', side_effect=[json.dumps([[]]), '', '']) as run, patch.object(r, 'api', side_effect=[dict(draft=False, assets=[]), dict(tag_name=self.tag)]), patch.object(r, 'verify_assets') as verify:
             r.publish(self.tag)
             self.assertEqual(2, verify.call_count)
             self.assertIn('upload', run.call_args_list[1].args)
@@ -271,7 +285,7 @@ class ReleaseContractTest(unittest.TestCase):
 
     def test_failed_uploaded_hash_never_publishes(self):
         release = dict(tag_name=self.tag, draft=True, target_commitish='a' * 40, assets=[])
-        with patch.dict(r.os.environ, GITHUB_REPOSITORY=r.REPOSITORY, GITHUB_REF='refs/tags/' + self.tag), patch.object(r, 'prepare', return_value=(self.manifest(), [])), patch.object(r, 'run', side_effect=[json.dumps([[release]]), '']) as run, patch.object(r, 'api', return_value=[dict(tag_name=self.tag, draft=True, assets=[])]), patch.object(r, 'verify_assets', side_effect=ValueError('digest mismatch')), self.assertRaises(ValueError):
+        with patch.dict(r.os.environ, GITHUB_REPOSITORY=r.REPOSITORY, GITHUB_REF='refs/tags/' + self.tag), patch.object(r, 'prepare', return_value=(self.manifest(), [])), patch.object(r, 'release_including_draft', return_value=release), patch.object(r, 'run', side_effect=[json.dumps([[]]), '']) as run, patch.object(r, 'verify_assets', side_effect=ValueError('digest mismatch')), self.assertRaises(ValueError):
             r.publish(self.tag)
         self.assertEqual(2, run.call_count)
 
