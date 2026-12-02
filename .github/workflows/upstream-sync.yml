@@ -85,4 +85,13 @@ jobs:
         if: steps.merge.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run kotlin-release.yml --ref "kotlin-v${{ steps.bump.outputs.version }}"
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gh workflow run kotlin-release.yml --ref "kotlin-v${{ steps.bump.outputs.version }}"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Failed to dispatch kotlin-release.yml for kotlin-v${{ steps.bump.outputs.version }}"
+          exit 1
