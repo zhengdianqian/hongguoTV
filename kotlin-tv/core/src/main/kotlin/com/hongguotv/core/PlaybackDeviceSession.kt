@@ -208,8 +208,9 @@ class PlaybackDeviceSession(
 
     /**
      * 启动后台预热：提前注册或恢复匿名身份，让首页预取和线路检测无需等用户点播。
-     * 没有 `device_token` 的身份必然取流为空，因此启动时就静默换到有 token 的身份；
-     * 换号次数计入同一额度。失败静默，后续播放仍会走常规注册流程。
+     * 没有 `device_token` 的身份必然取流为空，因此启动时就静默换到有 token 的身份。
+     * 启动最多换 [MAX_EMPTY_MODEL_ROTATIONS] 次，且不占用播放失败后的恢复额度；
+     * 失败静默，后续播放仍会走常规注册流程。
      */
     fun warmUp(http: OkHttpClient): Boolean {
         var profile =
@@ -221,7 +222,6 @@ class PlaybackDeviceSession(
         repeat(MAX_EMPTY_MODEL_ROTATIONS) {
             if (profile.values["device_token"]?.isNotBlank() == true) return true
             if (!rotate(http, profile)) return false
-            emptyModelRotations.incrementAndGet()
             profile = ready ?: return false
         }
         return profile.values["device_token"]?.isNotBlank() == true
