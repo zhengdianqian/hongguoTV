@@ -119,14 +119,16 @@ class MobilePlaybackRecoveryTest {
         assertEquals(listOf("POST", "GET", "POST", "GET", "GET", "POST", "POST", "POST", "POST"), fixture.requests.map { it.method })
     }
 
-    @Test fun freshEmptyIdentityAndBackgroundFailuresNeverTriggerRegistration() {
+    @Test fun freshEmptyIdentityRotatesOnceWhileBackgroundFailuresNeverRegister() {
         val fresh = Fixture().apply { body = { "" } }
         repeat(3) {
             assertThrows(EmptyPlaybackResponseException::class.java) {
                 fresh.repository().streamLadderWithCompatibility("123")
             }
         }
-        assertEquals(1, fresh.registrations)
+        // 全新身份没有任何播放记录，全线路空响应时也必须换一次号；
+        // 旧实现禁止换号，电视直装后会永久停在「待检测」。
+        assertEquals(2, fresh.registrations)
 
         val working = Fixture().apply { prime(); requests.clear(); body = { "" } }
         assertThrows(EmptyPlaybackResponseException::class.java) {
@@ -213,5 +215,70 @@ class MobilePlaybackRecoveryTest {
         assertEquals(2, registrations)
         assertNotNull(session.recoverEmptyModels(http, replacement, start + TimeUnit.SECONDS.toNanos(30)))
         assertEquals(3, registrations)
+    }
+
+    @Test fun freshIdentityStopsRotatingAfterTheProcessQuota() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            DeviceRegister.Registered((100 + registrations).toString(), (200 + registrations).toString())
+        }
+        val http = OkHttpClient()
+        val start = TimeUnit.DAYS.toNanos(1)
+        var profile = session.profile(http)
+        repeat(3) { round ->
+            val next =
+                session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * (round + 1)))
+            assertNotNull(next)
+            profile = next!!
+        }
+        assertEquals(4, registrations)
+        assertNull(session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * 4)))
+        assertEquals(4, registrations)
+    }
+
+    @Test fun playableModelRestoresTheRotationQuota() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            DeviceRegister.Registered((100 + registrations).toString(), (200 + registrations).toString())
+        }
+        val http = OkHttpClient()
+        val start = TimeUnit.DAYS.toNanos(1)
+        var profile = session.profile(http)
+        repeat(3) { round ->
+            profile =
+                session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * (round + 1)))!!
+        }
+        assertNull(session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * 4)))
+        // 任意身份成功取流说明线路可用，额度清零；长时间观看后再次失效仍能换号自愈。
+        profile.recordPlayableModel()
+        assertNotNull(session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * 5)))
+    }
+
+    @Test fun warmUpKeepsATokenBearingIdentity() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            DeviceRegister.Registered("333", "444", deviceToken = "token")
+        }
+        val http = OkHttpClient()
+        assertTrue(session.warmUp(http))
+        assertTrue(session.warmUp(http))
+        assertEquals(1, registrations)
+    }
+
+    @Test fun warmUpSilentlyReplacesAnIdentityWithoutDeviceToken() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            if (registrations == 1) DeviceRegister.Registered("333", "444")
+            else DeviceRegister.Registered("555", "666", deviceToken = "token")
+        }
+        val http = OkHttpClient()
+        assertTrue(session.warmUp(http))
+        // 无 token 的身份取流必为空，启动时直接换到有 token 的身份，用户无感。
+        assertEquals(2, registrations)
+        assertEquals("token", session.existing()!!.values["device_token"])
     }
 }

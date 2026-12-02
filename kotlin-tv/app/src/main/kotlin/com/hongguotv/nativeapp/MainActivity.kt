@@ -682,6 +682,10 @@ class MainActivity : Activity() {
         PlaybackHostMemory.attachStore(
             PlaybackHostPreferences(getSharedPreferences("native-playback-host", MODE_PRIVATE))
         )
+        // 冷启动后台静默注册播放身份，首页预取与线路检测不必等用户点播。
+        runCatching {
+            io.execute { runCatching { repository.warmUpPlayback() } }
+        }
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or

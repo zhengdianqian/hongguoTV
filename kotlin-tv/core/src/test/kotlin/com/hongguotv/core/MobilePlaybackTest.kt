@@ -202,12 +202,15 @@ class MobilePlaybackTest {
 
         assertTrue(error.allPlaybackModelsEmpty)
         assertEquals("stage=mobile-model", error.detail)
-        val primary = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>().single()
+        // 全新身份全空会先换号再重试，因此最终错误的 suppressed 里包含两轮空响应诊断。
+        val primary = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>().first()
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
         assertEquals("video-tab-empty G:b=200/0B/h1 G:hl=200/0B/h1", tab.detail)
-        // 自动线路在 tab 也为空时会继续用备用线路请求播放接口，全部为空才失败。
-        assertEquals(listOf("POST", "GET", "GET", "POST", "POST", "POST"), requests.map { it.method })
+        // 自动线路在 tab 也为空时会继续用备用线路请求播放接口，全部为空才失败；
+        // 换号后在同一时限内再完整重试一轮。
+        val round = listOf("POST", "GET", "GET", "POST", "POST", "POST")
+        assertEquals(round + round, requests.map { it.method })
     }
 
     @Test fun emptyPrimaryDefersBackgroundWorkAcrossRepositoriesUntilRecoveryOrExpiry() {
@@ -294,7 +297,9 @@ class MobilePlaybackTest {
             requests.clear()
             val empty = repositoryWithModels("", tab = "", requests = requests, session = session, alternateTab = model())
             assertThrows(EmptyPlaybackResponseException::class.java) { empty.streamLadderWithCompatibility("123") }
-            assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2)), requests.map { it.url.host })
+            // 固定线路不换域名；全空后只换匿名身份并在同一线路上重试一轮。
+            assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2), PlayRetryPlan.host(2), PlayRetryPlan.host(2)),
+                requests.map { it.url.host })
         } finally {
             PlaybackRoutePreference.pinned = previous
         }

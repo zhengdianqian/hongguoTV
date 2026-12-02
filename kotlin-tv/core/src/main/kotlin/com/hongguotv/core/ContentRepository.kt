@@ -165,6 +165,9 @@ class EmptyPlaybackResponseException(val detail: String? = null, val allPlayback
 
 class PlaybackDiagnosticException(val detail: String) : IOException("播放恢复诊断")
 
+/** 后台预取时身份尚未注册：调用方可安全升级为前台路径完成注册。 */
+class PlaybackNotReadyException : IOException("播放设备尚未就绪")
+
 /** Classify empty playback responses before JSON parsing so bounded recovery can handle them. */
 internal fun playbackJson(raw: String, stage: String): JSONObject {
     val text = raw.trim().removePrefix("\uFEFF").trim()
@@ -983,6 +986,19 @@ constructor(
 
     fun shouldDeferPlaybackPrefetch(): Boolean = playbackSession.shouldDeferPlaybackPrefetch(clock())
 
+    /**
+     * 冷启动后台预热：注册或恢复匿名播放身份，失败静默。
+     * 不换号、不占用前台恢复额度；完成后首页预取可直接取流，线路检测也会尽快有结果。
+     */
+    fun warmUpPlayback(): Boolean =
+        try {
+            RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(8)) {
+                playbackSession.warmUp(http)
+            }
+        } catch (_: IOException) {
+            false
+        }
+
     /** v5 model requests use the same anonymous registration across foreground and prefetch. */
     fun streamLadderWithCompatibility(
         id: String,
@@ -993,7 +1009,7 @@ constructor(
     ): StreamLadder =
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
             val profile = if (speculative) playbackSession.existing()
-                ?: throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
+                ?: throw PlaybackNotReadyException() else playbackSession.profile(http)
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {

@@ -382,8 +382,10 @@ class FeedStartupCacheTest {
                     assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
                 }
                 assertEquals(1, paths.count { it == "/detail" })
-                assertEquals(12, paths.count { it == "/novel/player/multi_video_model/preload/v1" })
-                assertEquals(6, paths.count { it.contains("/video_tab/") })
+                // 全新身份全空会换号并在同一时限内重试一轮（首轮 4+4），
+                // 后续两次受 30 秒冷却保护只走基础线路（各 4）。
+                assertEquals(16, paths.count { it == "/novel/player/multi_video_model/preload/v1" })
+                assertEquals(8, paths.count { it.contains("/video_tab/") })
 
                 org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.SECONDS)
                 assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
