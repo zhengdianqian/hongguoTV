@@ -2,6 +2,8 @@ name: Publish signed Kotlin APK
 on:
   push:
     tags: ['kotlin-v*']
+  # 供 upstream-sync 在推送标签后主动触发；GITHUB_TOKEN 无法用 tag push 触发其它工作流。
+  workflow_dispatch:
 permissions:
   contents: read
 # One publisher across all versions. Never cancel an upload halfway through.

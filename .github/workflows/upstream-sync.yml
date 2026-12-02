@@ -9,6 +9,7 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: write
 
 concurrency:
   group: upstream-sync
@@ -60,6 +61,7 @@ jobs:
             || true
 
       - name: Bump patch version, tag and push
+        id: bump
         if: steps.merge.outputs.changed == 'true'
         run: |
           set -euo pipefail
@@ -74,6 +76,13 @@ jobs:
           IFS=. read -r major minor patch <<< "$version"
           code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
           echo "Next release: $version ($code)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           git tag -a "kotlin-v$version" -m "hongguoTV $version"
           git push origin HEAD:main
           git push origin "kotlin-v$version"
+
+      - name: Trigger signed release workflow
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run kotlin-release.yml --ref "kotlin-v${{ steps.bump.outputs.version }}"
