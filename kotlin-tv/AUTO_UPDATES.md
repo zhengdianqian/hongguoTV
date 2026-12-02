@@ -50,9 +50,8 @@ platformApk 时仍可读取。旧客户端忽略新字段，先更新到兼容�
 更新时才自动选择平台包。因此希望立即移除 FFmpeg 的现有 Android 6+ 用户应
 手动同签名覆盖安装 android6.apk，无需卸载。不会自动重复安装同版本。
 
-「设置 → 检查更新 → 更新线路」默认使用自动线路，依次尝试 GitHub 直连、
-ghfast.top 和 gh-proxy.org。也可以固定其中一条线路，应用会记住选择。
-检查更新和下载 APK 都使用所选线路。
+「设置 → 检查更新」只使用 GitHub Releases 直连，不再经过 ghfast.top / gh-proxy.org
+等第三方镜像，避免串到其它仓库的更新线路。检查更新和下载 APK 使用同一来源。
 
 0.16.23 起，下载完成后可选择「安装方式 / 保存」：系统兼容安装使用 PackageInstaller
 会话，常规安装使用系统安装器，Android 5/6 另外保留旧版文件入口。Android 5/6
