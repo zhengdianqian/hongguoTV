@@ -1062,7 +1062,7 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun bothEmptyModelsKeepAutomaticRecoveryAfterTheFastAttempts() = fixture { activity, _, _, _ ->
+    fun bothEmptyModelsStopAutomaticRecoveryAndWaitForManualRetry() = fixture { activity, _, _, _ ->
         val status = TextView(activity)
         set(activity, "hud", LinearLayout(activity))
         set(activity, "playbackText", status)
@@ -1073,8 +1073,10 @@ class PlaybackQueueTest {
 
         invoke(activity, "playerFailure", EmptyPlaybackResponseException("stage=mobile-model", allPlaybackModelsEmpty = true))
 
-        assertTrue(get(activity, "autoRecovery") as Boolean)
+        // 所有线路都空响应是确定性失败，不再启动无意义的自动重试。
+        assertFalse(get(activity, "autoRecovery") as Boolean)
         assertTrue(get(activity, "waitForEmptyPlaybackModels") as Boolean)
+        assertTrue(status.text.contains("所有线路"))
         assertFalse(status.text.contains("快速恢复暂未成功"))
     }
 
