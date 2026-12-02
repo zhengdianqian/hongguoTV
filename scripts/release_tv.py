@@ -11,7 +11,7 @@ import zipfile
 import importlib.util
 from pathlib import Path
 
-REPOSITORY = 'N3urda/hongguoTV'
+REPOSITORY = 'zhengdianqian/hongguoTV'
 PACKAGE = 'com.hongguotv.nativeapp'
 CERTIFICATE = '3579f7a8a91bbbc44688db60fb16a5561921784af23fa92f39b849086d76ca98'
 ROOT = Path(__file__).resolve().parents[1]

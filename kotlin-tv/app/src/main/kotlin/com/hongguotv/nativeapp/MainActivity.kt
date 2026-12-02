@@ -678,6 +678,7 @@ class MainActivity : Activity() {
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
         )
+        PlaybackDeviceSession.shared.attachStore(FilePlaybackIdentityStore(filesDir))
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -2537,7 +2538,7 @@ class MainActivity : Activity() {
                 4 -> {
                     lateinit var about: TextView
                     about = setting("关于hongguoTV") {
-                        tvTools.info("关于hongguoTV", "hongguoTV · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/N3urda/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
+                        tvTools.info("关于hongguoTV", "hongguoTV · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n维护：zhengdianqian/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/zhengdianqian/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
                     }
                     lateinit var license: TextView
                     license = setting("开源许可") {

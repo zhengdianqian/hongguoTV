@@ -10,6 +10,23 @@ import okhttp3.OkHttpClient
 class PlaybackDeviceRegistrationException(cause: Throwable? = null) :
     IOException("播放设备注册失败，请稍后重试", cause)
 
+/** 已注册设备身份。上游给每个 device_id 单独下发 `x-tt-token`，缺它取流会得到 200+空包。 */
+data class PlaybackIdentity(
+    val deviceId: String,
+    val installId: String,
+    val deviceToken: String,
+    val cookies: Map<String, String>,
+    val cdid: String,
+    val savedAt: Long,
+)
+
+/** 跨启动复用注册身份，避免每次冷启动都去注册而触发上游配额。 */
+interface PlaybackIdentityStore {
+    fun load(): PlaybackIdentity?
+
+    fun save(identity: PlaybackIdentity)
+}
+
 /** Anonymous playback identity. Register once, then keep the same identity across repositories. */
 class PlaybackDeviceSession(
     private val register: (OkHttpClient) -> DeviceRegister.Registered? = { http ->
@@ -29,12 +46,17 @@ class PlaybackDeviceSession(
         val shared = PlaybackDeviceSession()
         private const val EMPTY_MODEL_PREFETCH_PAUSE_MILLIS = 5_000L
         private val EMPTY_MODEL_RECOVERY_COOLDOWN_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
+        /** 已注册设备可直接复用；上游只按设备配额限制注册，不限制已有设备的取流。 */
+        private const val IDENTITY_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000
+        private val COOKIE_KEYS = setOf("install_id", "ttreq", "store-region", "store-region-src")
     }
 
     internal data class Profile(
         val values: Map<String, String>,
         val cookie: String,
         val routes: PlaybackRoutes = PlaybackRoutes(),
+        /** 从磁盘恢复的身份：首次取流失败允许直接换新设备，否则会一直卡在旧身份上。 */
+        val restored: Boolean = false,
     ) {
         private var playbackSigner: Signer? = null
         private var recommendationSigner: Signer? = null
@@ -85,7 +107,13 @@ class PlaybackDeviceSession(
 
     private var cdid = UUID.randomUUID().toString()
     @Volatile private var ready: Profile? = null
+    @Volatile private var identityStore: PlaybackIdentityStore? = null
     private var emptyModelRecoveryAt: Long? = null
+
+    /** 由宿主在构造仓库前注入；没有存储时退回「每次启动重新注册」的旧行为。 */
+    fun attachStore(store: PlaybackIdentityStore) {
+        identityStore = store
+    }
 
     @Synchronized
     internal fun profile(http: OkHttpClient): Profile {
@@ -93,7 +121,39 @@ class PlaybackDeviceSession(
         ready?.let {
             return it
         }
-        return toProfile(registerDevice(http)).also { ready = it }
+        restoreIdentity()?.let { restored ->
+            return restored.also { ready = it }
+        }
+        return toProfile(registerDevice(http)).also {
+            ready = it
+            persist(it)
+        }
+    }
+
+    private fun restoreIdentity(): Profile? {
+        val saved = identityStore?.load() ?: return null
+        if (saved.deviceToken.isBlank()) return null
+        if (!validId.matches(saved.deviceId) || !validId.matches(saved.installId)) return null
+        if (System.currentTimeMillis() - saved.savedAt !in 0..IDENTITY_TTL_MILLIS) return null
+        saved.cdid.takeIf { it.isNotBlank() }?.let { cdid = it }
+        return profileOf(saved.deviceId, saved.installId, saved.deviceToken, saved.cookies, restored = true)
+    }
+
+    private fun persist(profile: Profile) {
+        val store = identityStore ?: return
+        val values = profile.values
+        val deviceId = values["device_id"] ?: return
+        val installId = values["iid"] ?: return
+        val token = values["device_token"] ?: return
+        if (token.isBlank()) return
+        val cookies =
+            profile.cookie.split("; ").mapNotNull { part ->
+                val at = part.indexOf('=')
+                if (at <= 0) null else part.substring(0, at) to part.substring(at + 1)
+            }.toMap()
+        runCatching {
+            store.save(PlaybackIdentity(deviceId, installId, token, cookies, cdid, System.currentTimeMillis()))
+        }
     }
 
     internal fun shouldDeferPlaybackPrefetch(now: Long): Boolean =
@@ -121,7 +181,7 @@ class PlaybackDeviceSession(
     ): Profile? {
         RequestScope.ensureActive()
         ready?.let { if (it !== expected) return it }
-        if (!expected.hasPlayableModel) return null
+        if (!expected.hasPlayableModel && !expected.restored) return null
         if (emptyModelRecoveryAt?.let { nowNanos - it < EMPTY_MODEL_RECOVERY_COOLDOWN_NANOS } == true)
             return null
         emptyModelRecoveryAt = nowNanos
@@ -154,6 +214,7 @@ class PlaybackDeviceSession(
         RequestScope.ensureActive()
         cdid = UUID.randomUUID().toString()
         ready = toProfile(device)
+        persist(ready!!)
         return true
     }
 
@@ -176,19 +237,29 @@ class PlaybackDeviceSession(
         validId.matches(device.deviceId) && validId.matches(device.installId)
 
     private fun toProfile(device: DeviceRegister.Registered): Profile =
+        profileOf(device.deviceId, device.installId, device.deviceToken, device.cookies)
+
+    private fun profileOf(
+        deviceId: String,
+        installId: String,
+        deviceToken: String,
+        cookies: Map<String, String>,
+        restored: Boolean = false,
+    ): Profile =
         Profile(
             VendorConstants.device +
                 mapOf(
-                    "device_id" to device.deviceId,
-                    "iid" to device.installId,
+                    "device_id" to deviceId,
+                    "iid" to installId,
                     "cdid" to cdid,
+                    // 真实端播放接口要求带上注册下发的 x-tt-token，缺失时上游返回 200+空包。
+                    "device_token" to deviceToken,
                 ),
-            device.cookies
-                .filterKeys {
-                    it in setOf("install_id", "ttreq", "store-region", "store-region-src")
-                }
+            cookies
+                .filterKeys { it in COOKIE_KEYS }
                 .entries
                 .joinToString("; ") { (name, value) -> "$name=$value" },
+            restored = restored,
         )
 }
 

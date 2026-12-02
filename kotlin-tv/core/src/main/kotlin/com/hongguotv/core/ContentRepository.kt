@@ -296,6 +296,7 @@ constructor(
             .signPlayback(base, profile + extra, body, now = clock())
         return signedRequest(signed.url, signed).apply {
             if (identity.cookie.isNotBlank()) header("Cookie", identity.cookie)
+            identity.values["device_token"]?.takeIf { it.isNotBlank() }?.let { header("x-tt-token", it) }
         }
     }
 
@@ -318,6 +319,7 @@ constructor(
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
         PlayerSignature().headers(query, payload, identity.values.getValue("device_id"), now)
             .forEach { (key, value) -> request.header(key, value) }
+        identity.values["device_token"]?.takeIf { it.isNotBlank() }?.let { request.header("x-tt-token", it) }
         // The caller may have a catalogue cookie jar; this protocol must remain anonymous.
         val anonymous = client.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
         val raw = fetchPlaybackModel(request, anonymous, trace, PlaybackRequestTrace.Stage.SINGLE)
@@ -1042,6 +1044,33 @@ constructor(
             val (entry, tabHost) = try {
                 mobileVideoTabModel(id, profile, trace, transport, pinnedHost)
             } catch (_: EmptyPlaybackResponseException) {
+                // 自动线路下主线路与视频 tab 都为空时，再按备用线路逐条尝试播放接口：
+                // 旧实现到此直接失败，导致「自动」始终空响应、必须手动固定线路才能播放。
+                if (pinnedHost == null && !speculative) {
+                    var lastFailure: IOException? = null
+                    for (host in MobilePlayback.preloadHosts.drop(1)) {
+                        RequestScope.ensureActive()
+                        try {
+                            val recovered = MobilePlayback.ladder(
+                                id, profile.values, http, MobilePlayback.signer, clock(),
+                                host = host, acceptable = acceptable,
+                            )
+                            profile.recordPlayablePrimaryModel()
+                            return recovered
+                        } catch (problem: IOException) {
+                            RequestScope.ensureActive()
+                            if (problem !is EmptyPlaybackResponseException && !PlayRetryPlan.temporary(problem)) {
+                                problem.addSuppressed(empty)
+                                throw problem
+                            }
+                            lastFailure = problem
+                        }
+                    }
+                    if (lastFailure != null && lastFailure !is EmptyPlaybackResponseException) {
+                        lastFailure.addSuppressed(empty)
+                        throw lastFailure
+                    }
+                }
                 throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
                     addSuppressed(empty)
                     addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}"))

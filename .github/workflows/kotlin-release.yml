@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: github.repository == 'N3urda/hongguoTV'
+    if: github.repository == 'zhengdianqian/hongguoTV'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

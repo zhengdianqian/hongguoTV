@@ -52,7 +52,7 @@ class MobilePlaybackTest {
             val request = chain.request()
             requests++
             val payload = if (requests == 1) {
-                assertEquals("reading.snssdk.com", request.url.host)
+                assertEquals("api5-normal-sinfonlinea.fqnovel.com", request.url.host)
                 assertEquals("74532", request.url.queryParameter("version_code"))
                 assertEquals("local-test-only", request.header("X-Medusa"))
                 assertArrayEquals(signedBody, Buffer().apply { request.body!!.writeTo(this) }.readByteArray())
@@ -206,7 +206,8 @@ class MobilePlaybackTest {
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
         assertEquals("video-tab-empty G:b=200/0B/h1 G:hl=200/0B/h1", tab.detail)
-        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        // 自动线路在 tab 也为空时会继续用备用线路请求播放接口，全部为空才失败。
+        assertEquals(listOf("POST", "GET", "GET", "POST", "POST", "POST"), requests.map { it.method })
     }
 
     @Test fun emptyPrimaryDefersBackgroundWorkAcrossRepositoriesUntilRecoveryOrExpiry() {
@@ -376,7 +377,7 @@ class MobilePlaybackTest {
         assertEquals("https://example.org/video", rendition.url)
         assertEquals(
             listOf(
-                "POST" to "reading.snssdk.com",
+                "POST" to "api5-normal-sinfonlinea.fqnovel.com",
                 "GET" to "api5-normal-sinfonlineb.fqnovel.com",
                 "POST" to "api5-normal-sinfonlineb.fqnovel.com",
             ),
@@ -443,7 +444,7 @@ class MobilePlaybackTest {
                 alternate && alternateTab != null -> alternateTab
                 request.method == "GET" -> tab
                 request.url.host == "api5-normal-sinfonlineb.fqnovel.com" ->
-                    checkNotNull(alternateMobile) { "Unexpected alternate mobile model request" }
+                    alternateMobile ?: mobile
                 else -> mobile
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)

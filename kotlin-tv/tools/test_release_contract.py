@@ -177,7 +177,7 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertIn("tags: ['kotlin-v*']", workflow)
         self.assertNotIn('branches:', workflow)
         self.assertNotIn('workflow_dispatch:', workflow)
-        self.assertIn("github.repository == 'N3urda/hongguoTV'", workflow)
+        self.assertIn("github.repository == 'zhengdianqian/hongguoTV'", workflow)
         self.assertIn('bash scripts/build-kotlin.sh', workflow)
         self.assertIn('for legacy in true false', (ROOT / 'scripts/build-kotlin.sh').read_text())
         self.assertIn('-PlegacyAudio=', (ROOT / 'scripts/build-kotlin.sh').read_text())
