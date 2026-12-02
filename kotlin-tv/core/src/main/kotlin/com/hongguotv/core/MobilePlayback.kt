@@ -156,7 +156,7 @@ internal object MobilePlayback {
             if (currentApp) return@execute compatibleLadder(model, transport, rows, acceptable)
             if (rows.isEmpty()) throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
             StreamLadder(rows)
-        }
+        }.also { PlaybackHostMemory.remember(origin) }
     }
 
     /** App-provided VOD codec negotiation; no website or account headers. */

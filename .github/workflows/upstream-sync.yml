@@ -1,0 +1,79 @@
+name: Sync upstream and tag next release
+
+on:
+  schedule:
+    # 每天 UTC 20:00（北京时间 04:00）检查上游是否有新提交。
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'zhengdianqian/hongguoTV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Merge upstream when it changed
+        id: merge
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/N3urda/hongguoTV.git
+          git fetch --no-tags upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          upstream_sha=$(git rev-parse --short upstream/main)
+          if ! git merge --no-ff --no-edit upstream/main -m "merge: 同步上游 N3urda/hongguoTV@${upstream_sha}"; then
+            git merge --abort || true
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "conflict=false" >> "$GITHUB_OUTPUT"
+
+      - name: Create issue when the merge conflicts
+        if: steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create \
+            --title "上游同步冲突：需要手动合并" \
+            --body "自动同步 N3urda/hongguoTV 时发生冲突，已中止本次合并，未推送任何改动。请手动合并后关闭本 Issue。" \
+            || true
+
+      - name: Bump patch version, tag and push
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          latest=$(git tag --list 'kotlin-v*' --sort=-v:refname | head -n 1)
+          if [ -z "$latest" ]; then
+            version="1.0.1"
+          else
+            current="${latest#kotlin-v}"
+            IFS=. read -r major minor patch <<< "$current"
+            version="$major.$minor.$((10#$patch + 1))"
+          fi
+          IFS=. read -r major minor patch <<< "$version"
+          code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          echo "Next release: $version ($code)"
+          git tag -a "kotlin-v$version" -m "hongguoTV $version"
+          git push origin HEAD:main
+          git push origin "kotlin-v$version"

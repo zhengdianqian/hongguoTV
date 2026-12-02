@@ -20,6 +20,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Derive fork version from tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#kotlin-v}"
+          IFS=. read -r major minor patch <<< "$version"
+          code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          echo "HONGGUOTV_VERSION_NAME=$version" >> "$GITHUB_ENV"
+          echo "HONGGUOTV_VERSION_CODE=$code" >> "$GITHUB_ENV"
       - name: Validate tag and offline release contracts
         env:
           RELEASE_TAG: ${{ github.ref_name }}

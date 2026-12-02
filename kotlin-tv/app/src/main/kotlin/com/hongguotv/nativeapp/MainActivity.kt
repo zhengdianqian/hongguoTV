@@ -378,7 +378,7 @@ class MainActivity : Activity() {
     private var recoveryDisplayActive = false
     private var allowSlowRecovery = false
     private var waitForEmptyPlaybackModels = false
-    private val slowRecoveryAllowed get() = allowSlowRecovery || waitForEmptyPlaybackModels
+    private val slowRecoveryAllowed get() = allowSlowRecovery
     private var playbackPreparationUntil = 0L
     private var recoveryAction: TextView? = null
     private var retryAutoplay = true
@@ -679,6 +679,9 @@ class MainActivity : Activity() {
             getSharedPreferences("native-player-device", MODE_PRIVATE)
         )
         PlaybackDeviceSession.shared.attachStore(FilePlaybackIdentityStore(filesDir))
+        PlaybackHostMemory.attachStore(
+            PlaybackHostPreferences(getSharedPreferences("native-playback-host", MODE_PRIVATE))
+        )
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -2461,19 +2464,6 @@ class MainActivity : Activity() {
                     })
                     lateinit var updates: TextView
                     updates = setting("检查更新") { updater.show(updates) }
-                    lateinit var route: TextView
-                    route = setting("更新线路  ·  ${updater.updateRoute.label}") {
-                        tvTools.choose(
-                            title = "更新线路",
-                            labels = AppUpdateRoute.entries.map { it.label },
-                            anchor = route,
-                            onChoice = { index ->
-                                updater.updateRoute = AppUpdateRoute.entries[index]
-                                route.text = "更新线路  ·  ${updater.updateRoute.label}"
-                            },
-                            selected = updater.updateRoute.ordinal,
-                        )
-                    }
                 }
                 1 -> {
                     lateinit var qualityButton: TextView
@@ -4386,6 +4376,7 @@ class MainActivity : Activity() {
             when {
                 noPlayableQuality && !library.autoQualityDowngrade -> "已关闭自动降低清晰度，当前档位无法播放，可手动切换清晰度或解码方式。"
                 noPlayableQuality -> lastPlaybackFailure
+                waitForEmptyPlaybackModels -> "所有线路暂时都未返回可播放内容，已停止无意义的自动重试，可稍后手动重试。"
                 decoding && lowerTier != null -> "电视无法解码当前视频，可尝试更低清晰度。"
                 decoding -> "当前解码方式无法播放本集，可尝试切换解码方式。"
                 else -> "$lastPlaybackFailure · 可手动重试"
@@ -4410,7 +4401,8 @@ class MainActivity : Activity() {
         }
         addButton(actions, "返回选集") { returnToDetail(true) }
         addButton(actions, "查看错误详情") { tvTools.info("播放诊断", playbackDiagnostics().trim(), currentFocus) }
-        if (retryable && !sleepStopped) {
+        // 所有线路都空响应属于确定性失败：自动重试只会重复同一结果，直接展示面板等用户手动重试。
+        if (retryable && !sleepStopped && !waitForEmptyPlaybackModels) {
             recoveryAction = addButton(controls, "停止自动重试") {
                 if (autoRecovery) {
                     cancelRecovery()

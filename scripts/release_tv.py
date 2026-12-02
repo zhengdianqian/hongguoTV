@@ -13,7 +13,7 @@ from pathlib import Path
 
 REPOSITORY = 'zhengdianqian/hongguoTV'
 PACKAGE = 'com.hongguotv.nativeapp'
-CERTIFICATE = '3579f7a8a91bbbc44688db60fb16a5561921784af23fa92f39b849086d76ca98'
+CERTIFICATE = '6f56b0ac11219f5a953d723874dc054cb864c56e74299d4f6e9e71370ce0db9c'
 ROOT = Path(__file__).resolve().parents[1]
 NOTES = (
     '- 自动线路遇到主播放接口和 B 线路都返回空内容时，会在原有时限内继续尝试 HL（#168）。\n'
@@ -38,6 +38,15 @@ def version_tuple(tag):
 
 def source_version(text, tag):
     version_tuple(tag)
+    # 个人维护构建通过环境变量注入版本，避免长期修改上游的 versionName/versionCode 行。
+    env_version = os.environ.get('HONGGUOTV_VERSION_NAME')
+    env_code = os.environ.get('HONGGUOTV_VERSION_CODE')
+    if env_version or env_code:
+        require(env_version and env_code, 'Missing fork version environment')
+        require(tag == 'kotlin-v' + env_version, 'Tag does not match environment versionName')
+        version_tuple('kotlin-v' + env_version)
+        require(0 < int(env_code) <= 2147483647, 'Invalid versionCode')
+        return env_version, int(env_code), 21
     version = re.search(r'versionName\s*=.*\?:\s*"([^"]+)"', text)
     code = re.search(r'versionCode\s*=.*\?:\s*(\d+)', text)
     sdk = re.search(r'minSdk\s*=\s*(\d+)', text)

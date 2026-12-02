@@ -1030,9 +1030,10 @@ constructor(
         onPrimaryEmpty: (() -> Unit)?,
         pinnedHost: String?,
     ): StreamLadder {
+        val startHost = pinnedHost ?: PlaybackHostMemory.automaticOrder().first()
         return try {
             MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(),
-                host = pinnedHost, acceptable = acceptable)
+                host = startHost, acceptable = acceptable)
                 .also { profile.recordPlayablePrimaryModel() }
         } catch (empty: EmptyPlaybackResponseException) {
             profile.recordEmptyPrimaryModel(clock())
@@ -1048,7 +1049,7 @@ constructor(
                 // 旧实现到此直接失败，导致「自动」始终空响应、必须手动固定线路才能播放。
                 if (pinnedHost == null && !speculative) {
                     var lastFailure: IOException? = null
-                    for (host in MobilePlayback.preloadHosts.drop(1)) {
+                    for (host in PlaybackHostMemory.automaticOrder().filter { it != startHost }) {
                         RequestScope.ensureActive()
                         try {
                             val recovered = MobilePlayback.ladder(
@@ -1059,7 +1060,10 @@ constructor(
                             return recovered
                         } catch (problem: IOException) {
                             RequestScope.ensureActive()
-                            if (problem !is EmptyPlaybackResponseException && !PlayRetryPlan.temporary(problem)) {
+                            val unsupported = problem is PlaybackSourceException &&
+                                problem.reason == PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE
+                            if (problem !is EmptyPlaybackResponseException && !unsupported &&
+                                !PlayRetryPlan.temporary(problem)) {
                                 problem.addSuppressed(empty)
                                 throw problem
                             }

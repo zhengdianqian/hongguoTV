@@ -26,7 +26,7 @@ class AppUpdatesTest {
         try { block(File(dir, "update.apk")) } finally { dir.deleteRecursively() }
     }
     private fun repository(
-        route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC },
+        route: () -> AppUpdateRoute = { AppUpdateRoute.GITHUB },
         reply: (String) -> ByteArray,
     ): AppUpdateRepository = AppUpdateRepository(
         OkHttpClient.Builder().addInterceptor { chain ->
@@ -35,9 +35,6 @@ class AppUpdatesTest {
         }.build(),
         route = route,
     )
-
-    private fun automaticUrls(origin: String) =
-        listOf(origin, "https://ghfast.top/$origin", "https://gh-proxy.org/$origin")
 
     @Test fun audioPackageIsSelectedByAndroidVersion() {
         val metadata = json().put("minSdk", 21)
@@ -67,67 +64,54 @@ class AppUpdatesTest {
         }
     }
 
-    @Test fun automaticMetadataUsesGitHubFirst() {
+    @Test fun metadataUsesGitHubOnly() {
         val urls = mutableListOf<String>()
         repository { url -> urls += url; json().toString().toByteArray() }.use {
             assertEquals(update(), it.latest())
         }
         assertEquals(listOf(metadataUrl), urls)
     }
-    @Test fun automaticMetadataTriesBothMirrorsAfterNetworkAndFormatFailures() {
+    @Test fun networkFailureDoesNotTryOtherHosts() {
         val urls = mutableListOf<String>()
         repository { url ->
-            urls += url
-            when (url) {
-                metadataUrl -> throw IOException("timeout")
-                "https://ghfast.top/$metadataUrl" -> "<html>error</html>".toByteArray()
-                else -> json().toString().toByteArray()
-            }
-        }.use {
-            assertEquals(update(), it.latest())
-        }
-        assertEquals(automaticUrls(metadataUrl), urls)
-    }
-    @Test fun corruptApkFallsBackAndVerifiesNextRoute() = withFile { file ->
-        val urls = mutableListOf<String>()
-        repository { url ->
-            urls += url
-            if (url.startsWith("https://gh-proxy.org/")) bytes else ByteArray(bytes.size)
-        }.use {
-            it.download(update(), file) {}
-        }
-        assertEquals(automaticUrls(update().downloadUrl), urls)
-        assertTrue(UpdateFiles.verify(file, update()))
-        assertFalse(File(file.path + ".part").exists())
-    }
-
-    @Test fun manualRoutesUseOnlyTheSelectedSourceForMetadataAndApk() {
-        val prefixes = mapOf(
-            AppUpdateRoute.GITHUB to "",
-            AppUpdateRoute.GHFAST to "https://ghfast.top/",
-            AppUpdateRoute.GH_PROXY to "https://gh-proxy.org/",
-        )
-        for ((route, prefix) in prefixes) withFile { file ->
-            val urls = mutableListOf<String>()
-            repository(route = { route }) { url ->
-                urls += url
-                if (url.endsWith("/update.json")) json().toString().toByteArray() else bytes
-            }.use { source ->
-                val update = source.latest()
-                source.download(update, file) {}
-                assertTrue(UpdateFiles.verify(file, update))
-            }
-            assertEquals(listOf(prefix + metadataUrl, prefix + update().downloadUrl), urls)
-        }
-    }
-
-    @Test fun failedManualRouteDoesNotStartFallback() {
-        val urls = mutableListOf<String>()
-        repository(route = { AppUpdateRoute.GHFAST }) { url ->
             urls += url
             throw IOException("timeout")
         }.use { assertThrows(IOException::class.java) { it.latest() } }
-        assertEquals(listOf("https://ghfast.top/$metadataUrl"), urls)
+        assertEquals(listOf(metadataUrl), urls)
+    }
+    @Test fun corruptApkIsRejectedWithoutTryingOtherHosts() = withFile { file ->
+        val urls = mutableListOf<String>()
+        repository { url ->
+            urls += url
+            ByteArray(bytes.size)
+        }.use { source ->
+            assertThrows(IOException::class.java) { source.download(update(), file) {} }
+        }
+        assertEquals(listOf(update().downloadUrl), urls)
+        assertFalse(UpdateFiles.verify(file, update()))
+        assertFalse(File(file.path + ".part").exists())
+    }
+
+    @Test fun githubRouteUsesOnlyGitHubForMetadataAndApk() = withFile { file ->
+        val urls = mutableListOf<String>()
+        repository { url ->
+            urls += url
+            if (url.endsWith("/update.json")) json().toString().toByteArray() else bytes
+        }.use { source ->
+            val update = source.latest()
+            source.download(update, file) {}
+            assertTrue(UpdateFiles.verify(file, update))
+        }
+        assertEquals(listOf(metadataUrl, update().downloadUrl), urls)
+    }
+
+    @Test fun failedRouteDoesNotStartFallback() {
+        val urls = mutableListOf<String>()
+        repository(route = { AppUpdateRoute.GITHUB }) { url ->
+            urls += url
+            throw IOException("timeout")
+        }.use { assertThrows(IOException::class.java) { it.latest() } }
+        assertEquals(listOf(metadataUrl), urls)
     }
 
     @Test fun cancellationDoesNotStartFallback() {
