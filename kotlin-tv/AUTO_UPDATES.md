@@ -1,6 +1,6 @@
 # 发布与自动更新
 
-唯一发布渠道为 N3urda/hongguoTV Releases。main/PR 验证不会发布；仅
+唯一发布渠道为 zhengdianqian/hongguoTV Releases。main/PR 验证不会发布；仅
 `kotlin-vMAJOR.MINOR.PATCH` 标签触发正式发布，标签必须匹配源码 versionName。
 发布前递增 versionCode、提交改动并完成评审。已发布资产不可变；更正安装包布局必须递增补丁版本和 versionCode，禁止重开旧 Release、覆盖旧附件或移动旧标签。
 
@@ -35,12 +35,14 @@ python3 kotlin-tv/tools/verify_audio_packages.py debug
 签名来自本地未跟踪的 keystore.properties 或 HONGGUOTV_KEYSTORE、
 HONGGUOTV_STORE_PASSWORD、HONGGUOTV_KEY_ALIAS、HONGGUOTV_KEY_PASSWORD 环境变量。
 CI 另外需要 HONGGUOTV_KEYSTORE_B64。不可更换原签名或提交签名材料。
-正式证书 SHA256：`3579f7a8a91bbbc44688db60fb16a5561921784af23fa92f39b849086d76ca98`。
+正式证书 SHA256：`6f56b0ac11219f5a953d723874dc054cb864c56e74299d4f6e9e71370ce0db9c`。
 
 发布脚本逐个校验包名、版本、minSdk、原证书、v1 签名、原生库内容及输出元数据；
 缺任一个包即拒绝发布。四种 APK、完整源码 ZIP（含 FFmpeg 源码与许可证）、
 update.json 和 SHA256SUMS 均进行上传后的哈希、大小及状态校验。
 已发布标签不可覆盖；异常保留草稿。fork/PR 不接触正式签名。
+GitHub 的 `/releases` 列表与 `/releases/tags/{tag}` 都不返回草稿，脚本先用 GraphQL
+取 `databaseId` 再按 ID 回读校验；重跑时复用同名草稿，避免重复创建。
 
 ## 自动更新兼容
 
