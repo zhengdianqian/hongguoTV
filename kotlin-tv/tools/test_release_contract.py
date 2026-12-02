@@ -1,6 +1,7 @@
 """Offline contracts: no SDK, signing key, network, or publication required."""
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 import zipfile
@@ -15,10 +16,22 @@ SPEC.loader.exec_module(r)
 
 class ReleaseContractTest(unittest.TestCase):
     def setUp(self):
+        # 发布工作流会用环境变量注入个人版本；契约测试仍应验证源码中的默认版本。
+        self._version_env = {
+            key: os.environ.pop(key, None)
+            for key in ('HONGGUOTV_VERSION_NAME', 'HONGGUOTV_VERSION_CODE')
+        }
         self.build = 'versionName = env ?: "0.10.0"\nversionCode = env ?: 10\nminSdk = 21'
         self.tag = 'kotlin-v0.10.0'
         self.badging = "package: name='com.hongguotv.nativeapp' versionCode='10' versionName='0.10.0'\nsdkVersion:'21'"
         self.signature = f'Verified using v1 scheme (JAR signing): true\nSigner #1 certificate SHA-256 digest: {r.CERTIFICATE}'
+
+    def tearDown(self):
+        for key, value in self._version_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     def test_current_source_version(self):
         build = (ROOT / 'kotlin-tv/app/build.gradle.kts').read_text()
