@@ -211,8 +211,8 @@ class FeedStartupCacheTest {
             OkHttpClient.Builder()
                 .addInterceptor { chain ->
                     val req = chain.request()
-                    // 播放模型先读 video_tab 新接口；本用例只统计旧接口与视频分段请求。
-                    if (req.url.encodedPath.startsWith("/novel/player/video_model/"))
+                    // 旧版未压缩协议单独拒绝；统计当前播放模型与视频分段请求。
+                    if (req.url.encodedPath.startsWith("/novel/player/video_model/") && req.header("Content-Encoding") != "gzip")
                         return@addInterceptor Response.Builder()
                             .request(req)
                             .protocol(Protocol.HTTP_1_1)
@@ -237,7 +237,7 @@ class FeedStartupCacheTest {
                             when (req.url.encodedPath) {
                                 "/detail" ->
                                     """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"101","series_title":"缓存作品","vid_list":["10101","10102"]}}}};</script>"""
-                                "/novel/player/multi_video_model/preload/v1" ->
+                                "/novel/player/video_model/v1/" ->
                                     """{"data":{"10101":{"video_model":{"video_list":[{"main_url":"https://example.test/video","video_meta":{"definition":"720p","codec_type":"h264","vwidth":720,"vheight":1280},"encrypt_info":{"encrypt":false}}]}}}}"""
                                 else -> error("Unexpected request")
                             }
@@ -266,7 +266,7 @@ class FeedStartupCacheTest {
                 }
             }
             assertEquals(1, paths.count { it == "/detail" })
-            assertEquals(2, paths.count { it == "/novel/player/multi_video_model/preload/v1" })
+            assertEquals(2, paths.count { it == "/novel/player/video_model/v1/" })
             assertEquals(listOf("bytes=0-262143", "bytes=0-262143"), ranges)
             assertEquals(5, paths.size)
         } finally {
@@ -296,8 +296,9 @@ class FeedStartupCacheTest {
                     else requestBytes.toString(Charsets.UTF_8)
                     if (req.url.toString().contains("99999") || requestBody.contains("99999"))
                         throw com.hongguotv.core.EmptyPlaybackResponseException("fixture-stale-hint")
-                    // 播放模型先读 video_tab 新接口；本用例只统计旧接口与视频分段请求。
-                    if (req.url.queryParameter("video_id") == "99999" || req.url.encodedPath.startsWith("/novel/player/video_model/"))
+                    // 旧版未压缩协议单独拒绝；统计当前播放模型与视频分段请求。
+                    if (req.url.queryParameter("video_id") == "99999" ||
+                        (req.url.encodedPath.startsWith("/novel/player/video_model/") && req.header("Content-Encoding") != "gzip"))
                         return@addInterceptor Response.Builder()
                             .request(req)
                             .protocol(Protocol.HTTP_1_1)
@@ -322,7 +323,7 @@ class FeedStartupCacheTest {
                             when (req.url.encodedPath) {
                                 "/detail" ->
                                     """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"101","series_title":"缓存作品","vid_list":["10101","10102"]}}}};</script>"""
-                                "/novel/player/multi_video_model/preload/v1" ->
+                                "/novel/player/video_model/v1/" ->
                                     """{"data":{"10101":{"video_model":{"video_list":[{"main_url":"https://example.test/video","video_meta":{"definition":"720p","codec_type":"h264","vwidth":720,"vheight":1280},"encrypt_info":{"encrypt":false}}]}}}}"""
                                 else -> throw EmptyPlaybackResponseException("fixture-stale-hint")
                             }
@@ -351,7 +352,7 @@ class FeedStartupCacheTest {
                 }
             }
             assertEquals(1, paths.count { it == "/detail" })
-            assertEquals(2, paths.count { it == "/novel/player/multi_video_model/preload/v1" })
+            assertEquals(2, paths.count { it == "/novel/player/video_model/v1/" })
             assertEquals(listOf("bytes=0-262143", "bytes=0-262143"), ranges)
             assertEquals("10101", cache.load("guest", "recommend")!!.trialHints["101"]!!.episodeId)
         } finally {
@@ -382,10 +383,10 @@ class FeedStartupCacheTest {
                     assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
                 }
                 assertEquals(1, paths.count { it == "/detail" })
-                // 全新身份全空会换号并在同一时限内重试一轮（首轮 4+4），
-                // 后续两次受 30 秒冷却保护只走基础线路（各 4）。
-                assertEquals(16, paths.count { it == "/novel/player/multi_video_model/preload/v1" })
-                assertEquals(8, paths.count { it.contains("/video_tab/") })
+                // 全新身份全空会换号并在同一时限内重试一轮（每轮主接口 4 次 + B/HL/LF 三条 tab），
+                // 后续两次受 30 秒冷却保护只走一轮基础线路（各 4）。
+                assertEquals(16, paths.count { it == "/novel/player/video_model/v1/" })
+                assertEquals(12, paths.count { it.contains("/video_tab/") })
 
                 org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.SECONDS)
                 assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }

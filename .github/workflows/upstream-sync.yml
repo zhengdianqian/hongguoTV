@@ -2,8 +2,8 @@ name: Sync upstream and tag next release
 
 on:
   schedule:
-    # 每天 UTC 20:00（北京时间 04:00）检查上游是否有新提交。
-    - cron: '0 20 * * *'
+    # 每小时第 17 分钟检查上游是否有新提交（避开整点高峰）。
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -55,10 +55,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh issue create \
-            --title "上游同步冲突：需要手动合并" \
-            --body "自动同步 N3urda/hongguoTV 时发生冲突，已中止本次合并，未推送任何改动。请手动合并后关闭本 Issue。" \
-            || true
+          existing=$(gh issue list --state open --search '上游同步冲突 in:title' --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            gh issue create \
+              --title "上游同步冲突：需要手动合并" \
+              --body "自动同步 N3urda/hongguoTV 时发生冲突，已中止本次合并，未推送任何改动。请手动合并后关闭本 Issue。"
+          fi
+          # 冲突必须让运行显示为失败，避免静默 success 掩盖问题。
+          echo "::error::Upstream merge conflict — manual merge required"
+          exit 1
 
       - name: Bump patch version, tag and push
         id: bump

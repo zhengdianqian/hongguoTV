@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import zipfile
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 REPOSITORY = 'zhengdianqian/hongguoTV'
 PACKAGE = 'com.hongguotv.nativeapp'
@@ -20,6 +20,10 @@ NOTES = (
     '全线路空响应时会自动更换匿名身份重试，无需卸载重装。\n'
     '- 换号有进程内次数上限与冷却时间，成功播放后额度自动清零，避免频繁注册触发上游限制。\n'
     '- 冷启动后台静默预热播放身份，首页预取与线路检测无需等待用户点播；长时间观看后身份失效也会自动换号恢复。\n'
+    '- 修复新匿名会话播放接口返回空内容、剧集无法播放的问题：更新现行播放签名的设备标志和协议字段。\n'
+    '- 自动播放补齐 LF 回退：主接口、B 和 HL 都返回空内容时，会继续尝试 LF；备用接口全为空时还会尝试 LF 当前播放接口。\n'
+    '- 当前播放协议改为单集 video_model 接口，支持直接返回的 video_model，并保留兼容解码协商。\n'
+    '- 换线沿用原有等待时限，并保留固定线路、取消请求及服务端退避行为。\n'
     '- 修复 Releases 说明在 GitHub 页面显示乱码的问题（统一按 UTF-8 生成发布说明）。'
 )
 
@@ -59,7 +63,9 @@ def source_version(text, tag):
 def safe_source_paths(paths):
     for name in paths:
         path = Path(name)
-        require(not path.is_absolute() and '..' not in path.parts, 'Unsafe archive path')
+        # Windows 的 Path('/tmp/key').is_absolute() 为 False，需同时按 POSIX 与 Windows 语义判定。
+        absolute = any(p.is_absolute() for p in (path, PurePosixPath(name), PureWindowsPath(name)))
+        require(not absolute and '..' not in path.parts, 'Unsafe archive path')
         require(not any(part in ('build', '.gradle', '.kotlin', '.git', 'node_modules') for part in path.parts), 'Build/cache tracked in source')
         require(not name.endswith(('.jks', '.keystore', '.pem', '.p12', 'keystore.properties', 'local.properties')) and not any(part.startswith('.env') and part != '.env.example' for part in path.parts), 'Local credential material tracked in source')
 

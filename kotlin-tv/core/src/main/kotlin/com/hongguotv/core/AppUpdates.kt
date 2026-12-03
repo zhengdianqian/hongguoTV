@@ -63,7 +63,10 @@ object UpdateFiles {
                 output.fd.sync()
             }
             if (!verify(partial, update)) throw IOException("安装包校验未通过，请重新下载")
-            if (!partial.renameTo(destination)) throw IOException("无法保存安装包")
+            // Windows 的 renameTo 不覆盖已存在文件：先删旧包再改名；Android/Linux 首次改名即成功。
+            if (!partial.renameTo(destination) && !(destination.delete() && partial.renameTo(destination))) {
+                throw IOException("无法保存安装包")
+            }
         } finally { partial.delete() }
     }
 }

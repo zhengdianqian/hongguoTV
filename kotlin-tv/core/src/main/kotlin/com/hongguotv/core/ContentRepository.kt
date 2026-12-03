@@ -1063,6 +1063,9 @@ constructor(
             } catch (_: EmptyPlaybackResponseException) {
                 // 自动线路下主线路与视频 tab 都为空时，再按备用线路逐条尝试播放接口：
                 // 旧实现到此直接失败，导致「自动」始终空响应、必须手动固定线路才能播放。
+                // 逐条尝试覆盖上游 0.16.30 的 LF 当前播放接口回退（GET 与 POST 在同一主机上可能不同）。
+                var finalEmpty: EmptyPlaybackResponseException? = null
+                var lastHost: String? = null
                 if (pinnedHost == null && !speculative) {
                     var lastFailure: IOException? = null
                     for (host in PlaybackHostMemory.automaticOrder().filter { it != startHost }) {
@@ -1081,19 +1084,34 @@ constructor(
                             if (problem !is EmptyPlaybackResponseException && !unsupported &&
                                 !PlayRetryPlan.temporary(problem)) {
                                 problem.addSuppressed(empty)
+                                problem.addSuppressed(
+                                    PlaybackDiagnosticException(
+                                        "video-tab ${trace.summary()} alternate-model=${PlayRetryPlan.tag(host)}"
+                                    )
+                                )
                                 throw problem
                             }
                             lastFailure = problem
+                            lastHost = host
                         }
                     }
                     if (lastFailure != null && lastFailure !is EmptyPlaybackResponseException) {
                         lastFailure.addSuppressed(empty)
+                        // 临时故障在最后一条备用线路耗尽后才抛出：补记失败宿主，诊断与立即抛出路径一致。
+                        lastFailure.addSuppressed(
+                            PlaybackDiagnosticException(
+                                "video-tab ${trace.summary()} alternate-model=${lastHost?.let(PlayRetryPlan::tag) ?: "none"}"
+                            )
+                        )
                         throw lastFailure
                     }
+                    finalEmpty = lastFailure as? EmptyPlaybackResponseException
                 }
                 throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
                     addSuppressed(empty)
-                    addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}"))
+                    finalEmpty?.let(::addSuppressed)
+                    val finalModel = lastHost?.let { " alternate-model=${PlayRetryPlan.tag(it)}/empty" } ?: ""
+                    addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}$finalModel"))
                 }
             } catch (fallback: IOException) {
                 val failure = if (fallback is ContentHttpException)
@@ -1165,6 +1183,14 @@ constructor(
                 tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = alternateHost)
             } catch (alternate: IOException) {
                 RequestScope.ensureActive()
+                if (first is EmptyPlaybackResponseException && alternate is EmptyPlaybackResponseException) {
+                    // Confirm the final configured route before treating the round as all empty.
+                    if (System.nanoTime() >= deadline) {
+                        throw InterruptedIOException("deadline reached").apply { addSuppressed(alternate) }
+                    }
+                    val finalHost = PlayRetryPlan.host(2)
+                    return tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = finalHost) to finalHost
+                }
                 if (!firstTimedOut || alternate is ContentHttpException || alternate is PlaybackSourceException ||
                     alternate is PlaybackServiceBackoffException) {
                     if (first !== alternate) alternate.addSuppressed(first)
