@@ -4983,7 +4983,8 @@ class MainActivity : Activity() {
                 if (touch) isFocusableInTouchMode = false
                 setOnClickListener { action() }
                 val params = if (compact) lp(0, dp(52)).apply { weight = 1f }
-                    else lp(dp(64), dp(52)).apply { rightMargin = dp(16) }
+                    // 横屏按钮增多后收紧间距，避免最后一个按钮被挤出 640dp 窄屏。
+                    else lp(dp(64), dp(52)).apply { rightMargin = dp(8) }
                 row.addView(this, params)
             }
         val play = item(primary, if (requestedAutoplay) "暂停" else "播放", "transport-play") {
@@ -5282,6 +5283,11 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "暂时没有可播放的季", Toast.LENGTH_SHORT).show()
                     return@work
                 }
+                // 只有当前这一季可播时不必弹选择框，直接说明。
+                if (playable.size == 1 && playable[0].series.id == data.series.id) {
+                    Toast.makeText(this, "本剧暂无可切换的其他季", Toast.LENGTH_SHORT).show()
+                    return@work
+                }
                 tvTools.choose(
                     "选择季",
                     playable.map { it.displayLabel },
@@ -5296,6 +5302,8 @@ class MainActivity : Activity() {
                     },
                     compact = true,
                     selected = playable.indexOfFirst { it.series.id == data.series.id },
+                    covers = playable.map { it.series.cover },
+                    loadCover = ::loadCover,
                 )
             },
             {
