@@ -1207,6 +1207,12 @@ class MainActivity : Activity() {
                         decoderMode = ::decoderMode,
                         qualityRecovery = qualityRecovery,
                         autoQualityDowngrade = library.autoQualityDowngrade,
+                        // 每次进入推荐页重建后端：画像取当下的搜索/观看/收藏快照，主线程读取无并发问题。
+                        profile = LocalUserProfile.from(
+                            library.searches(),
+                            library.history(),
+                            library.favorites(),
+                        ),
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode, decoderRecovery) { library.videoDecoderMode },
                     autoPreview = library.homeAutoplay,

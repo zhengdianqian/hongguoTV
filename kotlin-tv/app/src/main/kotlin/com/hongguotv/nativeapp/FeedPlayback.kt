@@ -99,6 +99,7 @@ internal class PublicFeedBackend(
     private val decoderMode: (String) -> VideoDecoderMode = { VideoDecoderMode.AUTOMATIC },
     private val qualityRecovery: PlaybackQualityRecovery = PlaybackQualityRecovery(),
     private val autoQualityDowngrade: Boolean = true,
+    private val profile: LocalUserProfile = LocalUserProfile.EMPTY,
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -190,9 +191,11 @@ internal class PublicFeedBackend(
 
     override fun recommendations(page: Int, cursor: RecommendationCursor) =
         timed("recommendations") {
-            page("recommend", page, cursor) {
-                RecommendationFeed(http, recommendationAccount, cursor, playbackSession = playbackSession).page(page)
-            }
+            personalize(
+                page("recommend", page, cursor) {
+                    RecommendationFeed(http, recommendationAccount, cursor, playbackSession = playbackSession).page(page)
+                }
+            )
         }
 
     override fun categoryRecommendations(
@@ -201,10 +204,18 @@ internal class PublicFeedBackend(
         cursor: RecommendationCursor,
     ) =
         timed("category") {
-            page(category.route, page, cursor) {
-                RecommendationFeed(http, recommendationAccount, cursor, category).page(page)
-            }
+            personalize(
+                page(category.route, page, cursor) {
+                    RecommendationFeed(http, recommendationAccount, cursor, category).page(page)
+                }
+            )
         }
+
+    /** 本地画像只重排不增删：命中搜索词或观看/收藏关键词的作品上浮，其余保持上游顺序。 */
+    private fun personalize(page: CatalogPage): CatalogPage {
+        val ranked = profile.rank(page.items)
+        return if (ranked === page.items) page else page.copy(items = ranked)
+    }
 
     override fun catalog(category: DramaCategory, page: Int) =
         repository.discover(category, page = page)
