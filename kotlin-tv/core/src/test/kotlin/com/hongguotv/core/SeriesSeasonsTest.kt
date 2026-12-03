@@ -39,12 +39,30 @@ class SeriesSeasonsTest {
     }
 
     @Test
-    fun seasonLabelComesFromServerMetadataThenFallsBackToTitle() {
+    fun seasonLabelUsesTitlePlusSeasonNumberInsteadOfCastList() {
         val seasons = RelatedWorks.parseSeasons(fixture, "101").associateBy { it.series.id }
-        assertEquals("第1季", seasons.getValue("101").label)
-        assertEquals("第2季", seasons.getValue("102").label)
-        // 没有任何标签时退到标题里的「第四季」，仍是服务端/标题已有信息，不猜。
-        assertEquals("第4季", seasons.getValue("104").label)
+        // 标题已带季号时直接用标题，不再拼接。
+        assertEquals("某剧第一季", seasons.getValue("101").label)
+        assertEquals("某剧第二季", seasons.getValue("102").label)
+        assertEquals("某剧第四季", seasons.getValue("104").label)
+    }
+
+    @Test
+    fun plainTitleGetsChineseSeasonSuffix() {
+        val raw =
+            """
+            {"code":0,"data":[{"video_data":[
+              {"series_id":"201","title":"乱世藩主拒绝圣母剧本","content_type":1004,"episode_cnt":80,
+               "season_index":1,"secondary_info_list":[{"content":"古装"},{"content":"秦宪"},{"content":"陆颖"}]},
+              {"series_id":"202","title":"乱世藩主拒绝圣母剧本","content_type":1004,"episode_cnt":70,
+               "season_index":2,"secondary_info_list":[{"content":"古装"},{"content":"秦宪"},{"content":"傅青钰"}]}
+            ]}]}
+            """.trimIndent()
+        val seasons = RelatedWorks.parseSeasons(raw, "201")
+        assertEquals(
+            listOf("乱世藩主拒绝圣母剧本第一季", "乱世藩主拒绝圣母剧本第二季"),
+            seasons.map { it.label },
+        )
     }
 
     @Test

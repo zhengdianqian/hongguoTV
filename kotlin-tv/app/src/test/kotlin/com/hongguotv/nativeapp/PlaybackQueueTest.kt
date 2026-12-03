@@ -671,13 +671,14 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun inlineEpisodesBackOnlyCollapsesAndPlayResumesWithoutDoubleToggle() = fixture { activity, fake, _, _ ->
+    fun inlineEpisodesDoNotInterruptPlaybackAndPlayButtonStillStops() = fixture { activity, fake, _, _ ->
         press(activity, KeyEvent.KEYCODE_MENU)
         val controls = get(activity, "controls") as LinearLayout
         val menu = controls.getChildAt(0) as LinearLayout
         val episodes = menu.getChildAt(1)
         episodes.performClick()
-        assertFalse(fake.playing)
+        // 打开选集不再打断正在播放的画面。
+        assertTrue(fake.playing)
         assertEquals(2, controls.childCount)
         assertEquals(false, invoke(activity, "playerModalOpen"))
         press(activity, KeyEvent.KEYCODE_BACK)
@@ -686,11 +687,11 @@ class PlaybackQueueTest {
         assertEquals(1, controls.childCount)
         assertTrue(fake.playing)
         episodes.performClick()
-        assertFalse(fake.playing)
-        menu.getChildAt(0).performClick()
         assertTrue(fake.playing)
-        assertNull(get(activity, "episodePanel"))
-        assertEquals(false, get(activity, "panel"))
+        press(activity, KeyEvent.KEYCODE_BACK)
+        // 退出选集后播放按钮仍能正常暂停，不会因为不再恢复而失效。
+        menu.getChildAt(0).performClick()
+        assertFalse(fake.playing)
     }
 
     @Test

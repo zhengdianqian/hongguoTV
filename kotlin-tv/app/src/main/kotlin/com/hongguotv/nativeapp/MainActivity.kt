@@ -2497,6 +2497,7 @@ class MainActivity : Activity() {
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
                     toggle("固定国内 DNS（223.5.5.5）", library.pinnedDns) { library.pinnedDns = it }
+                    setting("我的兴趣画像（依据搜索与观看）") { showProfileKeywords() }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -5228,7 +5229,7 @@ class MainActivity : Activity() {
         val ticket = generation
         val overlayWasVisible = hud.visibility == View.VISIBLE
         requestedAutoplay = player?.playWhenReady ?: requestedAutoplay
-        player?.pause()
+        // 打开选集不打断正在播放的画面；只有真正换集时才由播放器重新准备。
         saveProgress()
         var resumeOnClose = true
         val next =
@@ -5267,6 +5268,18 @@ class MainActivity : Activity() {
         episodePanel = next
         next.show(controls, anchor)
         showHud()
+    }
+
+    /** 设置页展示本机画像：只读当前搜索/观看/收藏，不联网、不改动推荐偏好。 */
+    private fun showProfileKeywords() {
+        val profile =
+            LocalUserProfile.from(library.searches(), library.history(), library.favorites())
+        val words = profile.keywords()
+        if (words.isEmpty()) {
+            Toast.makeText(this, "还没有足够的搜索和观看记录", Toast.LENGTH_SHORT).show()
+            return
+        }
+        tvTools.choose("我的兴趣画像（最近的搜索与观看）", words, null, {})
     }
 
     /** 官方同系列分季：直接列出全部季，换季前保存进度并释放旧播放器，避免新旧解码器抢资源。 */

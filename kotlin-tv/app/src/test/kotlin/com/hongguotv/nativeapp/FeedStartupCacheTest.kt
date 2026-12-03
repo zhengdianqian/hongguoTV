@@ -17,6 +17,8 @@ import org.robolectric.annotation.Config
 class FeedStartupCacheTest {
     @org.junit.Before
     fun installAvcDecoderForMediaFixtures() {
+        // 线路偏好是全局单例：其他用例固定线路后会让本用例只走那条线路而取流失败。
+        com.hongguotv.core.PlaybackRoutePreference.pinned = com.hongguotv.core.PlaybackRouteTag.AUTO
         val capabilities = android.media.MediaCodecInfo.CodecCapabilities.createFromProfileLevel(
             "video/avc", android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
             android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel51,

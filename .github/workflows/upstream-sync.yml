@@ -41,7 +41,9 @@ jobs:
             exit 0
           fi
           upstream_sha=$(git rev-parse --short upstream/main)
-          if ! git merge --no-ff --no-edit upstream/main -m "merge: 同步上游 N3urda/hongguoTV@${upstream_sha}"; then
+          # 冲突行取本仓库版本（-X ours）：保证本地特性不被上游改写、不阻塞自动编译；
+          # 非冲突改动仍正常合入，上游修复照样能进来。结构性冲突（如一方删文件）仍会中止。
+          if ! git merge --no-ff --no-edit -X ours upstream/main -m "merge: 同步上游 N3urda/hongguoTV@${upstream_sha}"; then
             git merge --abort || true
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "conflict=true" >> "$GITHUB_OUTPUT"

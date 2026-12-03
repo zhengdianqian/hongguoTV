@@ -209,21 +209,15 @@ object RelatedWorks {
                 val episodeCount = row.optInt("episode_cnt")
                 val disabled = row.optBoolean("disable_play")
                 val playable = !pending && !disabled && episodeCount > 0
-                val rawTag = row.optJSONObject("tag_info")?.str("text").orEmpty()
-                val secondary =
-                    row.optJSONArray("secondary_info_list")
-                        ?.objects()
-                        ?.map { it.str("content") }
-                        ?.filter { it.isNotBlank() }
-                        .orEmpty()
                 val seasonIndex = row.optInt("season_index").coerceAtLeast(0)
+                val markerSeason = marker(title)?.second
+                val season = seasonIndex.takeIf { it > 0 } ?: markerSeason ?: 0
+                // 季名用「剧名+第N季」：secondary_info_list 是演员/类型，不能当季标签。
                 val label =
-                    secondary.joinToString(" ").ifBlank {
-                        rawTag.ifBlank {
-                            seasonIndex.takeIf { it > 0 }?.let { "第${it}季" }
-                                ?: marker(title)?.second?.let { "第${it}季" }
-                                ?: "当前季"
-                        }
+                    when {
+                        markerSeason != null -> title.trim()
+                        season > 0 -> title.trim() + seasonLabel(season)
+                        else -> title.trim()
                     }
                 SeriesSeason(
                     Series(
@@ -240,5 +234,20 @@ object RelatedWorks {
                 )
             }
             .distinctBy { it.series.id }
+    }
+
+    /** 季序号转中文标签，超过 99 时回退阿拉伯数字，避免生成怪名字。 */
+    private fun seasonLabel(index: Int): String {
+        val digits = "一二三四五六七八九"
+        return when {
+            index in 1..10 -> "第${"一二三四五六七八九十"[index - 1]}季"
+            index in 11..19 -> "第十${digits[index - 11]}季"
+            index == 20 -> "第二十季"
+            index in 21..99 && index % 10 != 0 ->
+                "第${digits[index / 10 - 1]}十${digits[index % 10 - 1]}季"
+            index in 21..99 -> "第${digits[index / 10 - 1]}十季"
+            index > 0 -> "第${index}季"
+            else -> ""
+        }
     }
 }

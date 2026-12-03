@@ -217,8 +217,23 @@ def prepare(tag):
     checks = out / 'SHA256SUMS'
     checks.write_text(''.join(f'{sha256(p)}  {p.name}\n' for p in (*apks, source, manifest)), encoding='utf-8')
     # 显式 UTF-8：Windows/中文区域默认编码会把说明写成 GBK 字节，GitHub Releases 页面显示乱码。
-    (out / 'release-notes.md').write_text(f'''hongguoTV {version}（versionCode {code}），Android 5.0+。\n\n{NOTES}\n\n原发布证书签名，可同签名覆盖安装并保留本机记录。旧 0.9 更新器不识别 API21 元数据，首次需手动安装，请勿先卸载。\n\n源码提交：{commit}。附 Android 6+ ARM32（android6-arm32-v7a）、ARM64（android6-arm64-v8a）及通用包（android6），均无 FFmpeg；Android 5 兼容通用包（android5）保留 FFmpeg。无原生库时 ARM 分包的可执行代码可能相同，分包仍由 Gradle ABI 输出生成，不通过重命名通用包代替。新版客户端按系统版本更新，旧客户端先经兼容包升级。附对应完整源码 ZIP（含 GPL-3.0 和第三方许可）、update.json、SHA256SUMS。已通过自动化测试、Release 静态检查和正式签名构建；电视真机兼容性由设备测试继续验证。\n\n构建要求与步骤见源码 kotlin-tv/AUTO_UPDATES.md；版本取自该标签的 Gradle 配置，不使用运行次数改写版本。\n''', encoding='utf-8')
+    changes = commit_changes(previous_release_tag(tag))
+    (out / 'release-notes.md').write_text(f'''hongguoTV {version}（versionCode {code}），Android 5.0+。\n\n本次变更：\n{changes}\n\n{NOTES}\n\n原发布证书签名，可同签名覆盖安装并保留本机记录。旧 0.9 更新器不识别 API21 元数据，首次需手动安装，请勿先卸载。\n\n源码提交：{commit}。附 Android 6+ ARM32（android6-arm32-v7a）、ARM64（android6-arm64-v8a）及通用包（android6），均无 FFmpeg；Android 5 兼容通用包（android5）保留 FFmpeg。无原生库时 ARM 分包的可执行代码可能相同，分包仍由 Gradle ABI 输出生成，不通过重命名通用包代替。新版客户端按系统版本更新，旧客户端先经兼容包升级。附对应完整源码 ZIP（含 GPL-3.0 和第三方许可）、update.json、SHA256SUMS。已通过自动化测试、Release 静态检查和正式签名构建；电视真机兼容性由设备测试继续验证。\n\n构建要求与步骤见源码 kotlin-tv/AUTO_UPDATES.md；版本取自该标签的 Gradle 配置，不使用运行次数改写版本。\n''', encoding='utf-8')
     return data, [*apks, source, manifest, checks]
+
+
+def previous_release_tag(tag):
+    """上一个已发布的本机版本标签；没有时返回 None。"""
+    tags = [t for t in run('git', 'tag', '--list', 'kotlin-v*', '--sort=-v:refname').split() if t != tag]
+    return tags[0] if tags else None
+
+
+def commit_changes(previous):
+    """把两个发布标签之间的提交整理成 Release 的「本次变更」，避免每版说明一模一样。"""
+    args = ['log', '--no-merges', '--pretty=format:- %s']
+    args.append(f'{previous}..HEAD' if previous else '-30')
+    text = run('git', *args).strip()
+    return text or '- 维护性更新，无用户可见变化'
 
 
 def released_native_version(tag):

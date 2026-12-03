@@ -29,6 +29,10 @@ class LocalUserProfile private constructor(private val terms: List<Term>) {
             .map { it.series }
     }
 
+    /** 供设置页展示的兴趣关键词，按权重从高到低，去重后最多 [limit] 个。 */
+    fun keywords(limit: Int = 30): List<String> =
+        terms.sortedByDescending { it.weight }.take(limit).map { it.text }
+
     companion object {
         val EMPTY = LocalUserProfile(emptyList())
 
