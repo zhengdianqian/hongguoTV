@@ -21,6 +21,8 @@ internal data class ViewingPreferences(
     val playbackRoute: PlaybackRouteTag = PlaybackRouteTag.AUTO,
     val seriesAutoplay: Boolean = false,
     val showNetworkSpeed: Boolean = false,
+    /** 固定国内 DNS（223.5.5.5 / 223.6.6.6）解析本应用的接口域名，失败自动回退系统解析。 */
+    val pinnedDns: Boolean = true,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -42,6 +44,7 @@ internal data class ViewingPreferences(
                 route,
                 values["seriesAutoplay"] as? Boolean ?: false,
                 values["showNetworkSpeed"] as? Boolean ?: false,
+                values["pinnedDns"] as? Boolean ?: true,
             )
         }
     }

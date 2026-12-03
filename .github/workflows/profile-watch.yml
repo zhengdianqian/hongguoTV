@@ -1,0 +1,43 @@
+name: Watch playback baseline
+
+on:
+  schedule:
+    # 每小时第 37 分钟对比 aston314 的播放协议基线（与上游同步错开）。
+    - cron: '37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: playback-baseline
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'zhengdianqian/hongguoTV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare with aston314 playback baseline
+        id: check
+        continue-on-error: true
+        run: python3 kotlin-tv/tools/check_playback_baseline.py
+
+      # 只提醒，不改代码、不发布：播放链路必须经人工确认和测试后才能调整。
+      - name: Open issue when the baseline moved
+        if: steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          report=$(python3 kotlin-tv/tools/check_playback_baseline.py || true)
+          existing=$(gh issue list --state open --search '播放协议基线变化 in:title' --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            gh issue create --title "播放协议基线变化：需要人工跟进" --body "$report"
+          else
+            gh issue comment "$existing" --body "$report"
+          fi

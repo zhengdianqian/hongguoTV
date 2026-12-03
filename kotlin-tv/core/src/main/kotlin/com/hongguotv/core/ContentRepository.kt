@@ -189,6 +189,7 @@ constructor(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
             .cookieJar(MemoryCookies())
+            .dns(PinnedDns)
             .build(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession(),
@@ -830,6 +831,63 @@ constructor(
             }
         }
         throw IOException("相关作品暂时无法加载，请重试", failure)
+    }
+
+    /**
+     * 官方同系列分季列表：`plan/v` 的 `single_col_same_ip_series` 一次返回整组季，
+     * 不像普通列表那样分页。失败抛出的异常交给界面提示，不猜测其他季。
+     */
+    fun seriesSeasons(id: String): List<SeriesSeason> {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        var failure: Exception? = null
+        val values =
+            VendorConstants.device.toMutableMap().apply {
+                for (key in
+                    listOf(
+                        "version_code",
+                        "manifest_version_code",
+                        "update_version_code",
+                        "pv_player",
+                    )) put(key, "72232")
+                put("version_name", "7.2.2.32")
+                putAll(
+                    mapOf(
+                        "scene" to "10",
+                        "from" to "single_col_same_ip_series",
+                        "offset" to "0",
+                        "limit" to "0",
+                        "total_chapter_num" to "0",
+                        "current_chapter_num" to "0",
+                        "post_id" to "0",
+                        "is_horizontal_screen" to "false",
+                        "bookstore_tab" to "0",
+                        "bookstore_tab_type" to "0",
+                        "book_id" to id,
+                        "filter_ids" to id,
+                        "device_level" to "3",
+                    )
+                )
+            }
+        for (host in
+            listOf(
+                "api5-normal-sinfonlinec.fqnovel.com",
+                "api5-normal-hl.fqnovel.com",
+                "api5-normal-lf.fqnovel.com",
+            )) {
+            try {
+                val request = signer.sign("https://$host/reading/bookapi/plan/v", values)
+                val raw = text(request.url, request)
+                if (raw.isBlank()) {
+                    failure = IOException("分季接口暂无响应")
+                    continue
+                }
+                return RelatedWorks.parseSeasons(raw, id)
+            } catch (problem: Exception) {
+                if (Thread.currentThread().isInterrupted) throw problem
+                failure = problem
+            }
+        }
+        throw IOException("分季列表暂时无法加载，请重试", failure)
     }
 
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)

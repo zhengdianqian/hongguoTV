@@ -257,7 +257,7 @@ class PlaybackQueueTest {
             assertEquals(true, get(activity, "panel"))
             assertEquals(android.view.View.VISIBLE, clock.visibility)
             assertEquals(1, controls.childCount)
-            assertEquals(7, (controls.getChildAt(0) as LinearLayout).childCount)
+            assertEquals(8, (controls.getChildAt(0) as LinearLayout).childCount)
             val quality = controls.findViewWithTag<View>("quality")
             assertEquals(quality.id, controls.findViewWithTag<View>("speed").nextFocusRightId)
             assertEquals(controls.findViewWithTag<View>("danmaku").id, quality.nextFocusRightId)
@@ -609,7 +609,7 @@ class PlaybackQueueTest {
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
         assertEquals(
-            listOf("播放", "选集", "倍速 1×", "清晰度 ${library.maxQuality}P", "弹幕设置", "本集评论", "更多设置"),
+            listOf("播放", "选集", "选季", "倍速 1×", "清晰度 ${library.maxQuality}P", "弹幕设置", "本集评论", "更多设置"),
             (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() },
         )
         assertTrue(primary.getChildAt(0).hasFocus())
@@ -625,7 +625,7 @@ class PlaybackQueueTest {
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
         val secondary = controls.getChildAt(1) as LinearLayout
-        assertEquals(4, primary.childCount)
+        assertEquals(5, primary.childCount)
         assertEquals(3, secondary.childCount)
         val quality = primary.findViewWithTag<TextView>("quality")
         assertEquals("清晰度 ${library.maxQuality}P", quality.contentDescription)

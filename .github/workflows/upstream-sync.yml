@@ -50,6 +50,37 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "conflict=false" >> "$GITHUB_OUTPUT"
 
+      - name: Set up JDK for verification
+        if: steps.merge.outputs.changed == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 合并结果必须先通过全部逻辑测试；失败则不推送、不发布，避免把坏代码发出去。
+      - name: Verify merged tree before publishing
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          cd kotlin-tv
+          ./gradlew --no-daemon :core:test :app:test
+          cd ..
+          python3 -m unittest discover -s kotlin-tv/tools -p 'test_*.py'
+
+      - name: Create issue when the merged tree fails verification
+        if: failure() && steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing=$(gh issue list --state open --search '上游合并未通过验证 in:title' --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            gh issue create \
+              --title "上游合并未通过验证：已阻止发布" \
+              --body "上游合并后逻辑测试未通过，本次没有推送也没有发布。请手动检查合并结果（本地特性：固定 DNS、本地画像、官方分季、自动线路轮换与换号预热），修复后关闭本 Issue。"
+          fi
+          echo "::error::Merged tree failed tests — release blocked"
+          exit 1
+
       - name: Create issue when the merge conflicts
         if: steps.merge.outputs.conflict == 'true'
         env:

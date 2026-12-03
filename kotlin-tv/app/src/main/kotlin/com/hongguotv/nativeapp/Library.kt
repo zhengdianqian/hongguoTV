@@ -89,6 +89,14 @@ class Library(context: Context) {
             viewing = viewing.copy(showNetworkSpeed = value)
             put("showNetworkSpeed", value)
         }
+    /** 固定国内 DNS 只影响本应用的解析，切换后对后续请求立即生效。 */
+    var pinnedDns: Boolean
+        get() = viewing.pinnedDns
+        set(value) {
+            viewing = viewing.copy(pinnedDns = value)
+            put("pinnedDns", value)
+            PinnedDns.enabled = value
+        }
     var portraitPlayback: Boolean
         get() = viewing.portraitPlayback
         set(value) {
@@ -187,6 +195,8 @@ class Library(context: Context) {
                         index = loaded.first
                         viewing = loaded.second
                         PlaybackRoutePreference.pinned = viewing.playbackRoute
+                        // 本地设置加载完成后再接管解析；未加载前保持系统 DNS。
+                        PinnedDns.enabled = viewing.pinnedDns
                         homes.putAll(cached)
                         homeSavedAt.putAll(stamps)
                         ready.forEach { it() }

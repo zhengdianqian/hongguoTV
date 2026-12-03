@@ -2496,6 +2496,7 @@ class MainActivity : Activity() {
                     route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
+                    toggle("固定国内 DNS（223.5.5.5）", library.pinnedDns) { library.pinnedDns = it }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -4993,6 +4994,8 @@ class MainActivity : Activity() {
         }.also { transportPlay = it }
         lateinit var episodes: TextView
         episodes = item(primary, "选集", "episodes") { showEpisodePanel(episodes) }
+        lateinit var seasons: TextView
+        seasons = item(primary, "选季", "seasons") { showSeasonPicker(seasons) }
         lateinit var speed: TextView
         speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
         lateinit var qualityButton: TextView
@@ -5263,6 +5266,42 @@ class MainActivity : Activity() {
         episodePanel = next
         next.show(controls, anchor)
         showHud()
+    }
+
+    /** 官方同系列分季：直接列出全部季，换季前保存进度并释放旧播放器，避免新旧解码器抢资源。 */
+    private fun showSeasonPicker(anchor: View) {
+        val data = detail ?: return
+        val ticket = generation
+        Toast.makeText(this, "正在读取分季…", Toast.LENGTH_SHORT).show()
+        work(
+            { repository.seriesSeasons(data.series.id) },
+            { seasons ->
+                if (generation != ticket || detail?.series?.id != data.series.id) return@work
+                val playable = seasons.filter { it.playable }
+                if (playable.isEmpty()) {
+                    Toast.makeText(this, "暂时没有可播放的季", Toast.LENGTH_SHORT).show()
+                    return@work
+                }
+                tvTools.choose(
+                    "选择季",
+                    playable.map { it.displayLabel },
+                    anchor,
+                    { choice ->
+                        val target = playable.getOrNull(choice)
+                        if (target != null && target.series.id != data.series.id) {
+                            saveProgress()
+                            releasePlayer()
+                            openDetail(target.series, resume = true)
+                        }
+                    },
+                    compact = true,
+                    selected = playable.indexOfFirst { it.series.id == data.series.id },
+                )
+            },
+            {
+                Toast.makeText(this, "分季列表读取失败，请稍后重试", Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 
     private fun hidePanel() {
