@@ -17,8 +17,6 @@ import org.robolectric.annotation.Config
 class FeedStartupCacheTest {
     @org.junit.Before
     fun installAvcDecoderForMediaFixtures() {
-        // 线路偏好是全局单例：其他用例固定线路后会让本用例只走那条线路而取流失败。
-        com.hongguotv.core.PlaybackRoutePreference.pinned = com.hongguotv.core.PlaybackRouteTag.AUTO
         val capabilities = android.media.MediaCodecInfo.CodecCapabilities.createFromProfileLevel(
             "video/avc", android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
             android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel51,
@@ -385,10 +383,8 @@ class FeedStartupCacheTest {
                     assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
                 }
                 assertEquals(1, paths.count { it == "/detail" })
-                // 全新身份全空会换号并在同一时限内重试一轮（每轮主接口 4 次 + B/HL/LF 三条 tab），
-                // 后续两次受 30 秒冷却保护只走一轮基础线路（各 4）。
-                assertEquals(16, paths.count { it == "/novel/player/video_model/v1/" })
-                assertEquals(12, paths.count { it.contains("/video_tab/") })
+                assertEquals(6, paths.count { it == "/novel/player/video_model/v1/" })
+                assertEquals(9, paths.count { it.contains("/video_tab/") })
 
                 org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.SECONDS)
                 assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }

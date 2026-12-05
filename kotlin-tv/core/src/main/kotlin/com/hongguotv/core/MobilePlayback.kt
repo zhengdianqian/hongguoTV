@@ -23,8 +23,6 @@ internal fun interface MobilePlaybackSigner {
 
 internal object MobilePlayback {
     private const val PRIMARY_MODEL_HOST = "api5-normal-sinfonlinea.fqnovel.com"
-    /** 自动线路的候选域名：主线路优先，其次为批量接口的备用线路。 */
-    internal val preloadHosts: List<String> get() = listOf(PRIMARY_MODEL_HOST) + PlayRetryPlan.hosts
     private val v5Signer = Signer(mobileV5 = true)
     val signer = object : MobilePlaybackSigner {
         override val currentAppProtocol = true
@@ -74,7 +72,6 @@ internal object MobilePlayback {
             .header("Accept", "application/json; charset=utf-8")
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .apply {
-                device["device_token"]?.takeIf { it.isNotBlank() }?.let { header("x-tt-token", it) }
                 signed.headers.forEach { (k, v) -> header(k, v) }
                 // Empty bytes are signing input only: the GET has no body or POST headers.
                 removeHeader("x-ss-stub")
@@ -96,7 +93,7 @@ internal object MobilePlayback {
         RequestScope.ensureActive()
         val currentApp = signer.currentAppProtocol
         val query = query(device, currentApp) + ("_rticket" to now.toString())
-        val origin = host ?: PRIMARY_MODEL_HOST
+        val origin = host ?: if (currentApp) "reading.snssdk.com" else PRIMARY_MODEL_HOST
         val endpoint = if (currentApp) "https://$origin/novel/player/video_model/v1/"
             else "https://$origin/novel/player/multi_video_model/player/v1"
         val url = endpoint
@@ -115,10 +112,8 @@ internal object MobilePlayback {
         GZIPOutputStream(output).use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
         val bytes = output.toByteArray()
         val request = Request.Builder().url(url)
-            .header("User-Agent", if (currentApp)
-                "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)" else
+            .header("User-Agent", if (currentApp) System.getProperty("http.agent", "okhttp/4.12.0") else
                 "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)")
-            .apply { device["device_token"]?.takeIf { it.isNotBlank() }?.let { header("x-tt-token", it) } }
             .header("Accept", "application/json").header("Content-Encoding", "gzip")
             .header("x-ss-stub", MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02X".format(it) })
         val signed = signer.sign(url.toString(), bytes, device)
@@ -157,7 +152,7 @@ internal object MobilePlayback {
             if (currentApp) return@execute compatibleLadder(model, transport, rows, acceptable)
             if (rows.isEmpty()) throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
             StreamLadder(rows)
-        }.also { PlaybackHostMemory.remember(origin) }
+        }
     }
 
     /** App-provided VOD codec negotiation; no website or account headers. */

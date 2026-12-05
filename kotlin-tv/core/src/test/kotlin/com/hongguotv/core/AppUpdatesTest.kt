@@ -26,7 +26,7 @@ class AppUpdatesTest {
         try { block(File(dir, "update.apk")) } finally { dir.deleteRecursively() }
     }
     private fun repository(
-        route: () -> AppUpdateRoute = { AppUpdateRoute.GITHUB },
+        route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC },
         reply: (String) -> ByteArray,
     ): AppUpdateRepository = AppUpdateRepository(
         OkHttpClient.Builder().addInterceptor { chain ->
@@ -35,6 +35,9 @@ class AppUpdatesTest {
         }.build(),
         route = route,
     )
+
+    private fun automaticUrls(origin: String) =
+        listOf(origin, "https://ghfast.top/$origin", "https://gh-proxy.org/$origin")
 
     @Test fun audioPackageIsSelectedByAndroidVersion() {
         val metadata = json().put("minSdk", 21)
@@ -64,54 +67,67 @@ class AppUpdatesTest {
         }
     }
 
-    @Test fun metadataUsesGitHubOnly() {
+    @Test fun automaticMetadataUsesGitHubFirst() {
         val urls = mutableListOf<String>()
         repository { url -> urls += url; json().toString().toByteArray() }.use {
             assertEquals(update(), it.latest())
         }
         assertEquals(listOf(metadataUrl), urls)
     }
-    @Test fun networkFailureDoesNotTryOtherHosts() {
+    @Test fun automaticMetadataTriesBothMirrorsAfterNetworkAndFormatFailures() {
         val urls = mutableListOf<String>()
         repository { url ->
             urls += url
-            throw IOException("timeout")
-        }.use { assertThrows(IOException::class.java) { it.latest() } }
-        assertEquals(listOf(metadataUrl), urls)
-    }
-    @Test fun corruptApkIsRejectedWithoutTryingOtherHosts() = withFile { file ->
-        val urls = mutableListOf<String>()
-        repository { url ->
-            urls += url
-            ByteArray(bytes.size)
-        }.use { source ->
-            assertThrows(IOException::class.java) { source.download(update(), file) {} }
+            when (url) {
+                metadataUrl -> throw IOException("timeout")
+                "https://ghfast.top/$metadataUrl" -> "<html>error</html>".toByteArray()
+                else -> json().toString().toByteArray()
+            }
+        }.use {
+            assertEquals(update(), it.latest())
         }
-        assertEquals(listOf(update().downloadUrl), urls)
-        assertFalse(UpdateFiles.verify(file, update()))
+        assertEquals(automaticUrls(metadataUrl), urls)
+    }
+    @Test fun corruptApkFallsBackAndVerifiesNextRoute() = withFile { file ->
+        val urls = mutableListOf<String>()
+        repository { url ->
+            urls += url
+            if (url.startsWith("https://gh-proxy.org/")) bytes else ByteArray(bytes.size)
+        }.use {
+            it.download(update(), file) {}
+        }
+        assertEquals(automaticUrls(update().downloadUrl), urls)
+        assertTrue(UpdateFiles.verify(file, update()))
         assertFalse(File(file.path + ".part").exists())
     }
 
-    @Test fun githubRouteUsesOnlyGitHubForMetadataAndApk() = withFile { file ->
-        val urls = mutableListOf<String>()
-        repository { url ->
-            urls += url
-            if (url.endsWith("/update.json")) json().toString().toByteArray() else bytes
-        }.use { source ->
-            val update = source.latest()
-            source.download(update, file) {}
-            assertTrue(UpdateFiles.verify(file, update))
+    @Test fun manualRoutesUseOnlyTheSelectedSourceForMetadataAndApk() {
+        val prefixes = mapOf(
+            AppUpdateRoute.GITHUB to "",
+            AppUpdateRoute.GHFAST to "https://ghfast.top/",
+            AppUpdateRoute.GH_PROXY to "https://gh-proxy.org/",
+        )
+        for ((route, prefix) in prefixes) withFile { file ->
+            val urls = mutableListOf<String>()
+            repository(route = { route }) { url ->
+                urls += url
+                if (url.endsWith("/update.json")) json().toString().toByteArray() else bytes
+            }.use { source ->
+                val update = source.latest()
+                source.download(update, file) {}
+                assertTrue(UpdateFiles.verify(file, update))
+            }
+            assertEquals(listOf(prefix + metadataUrl, prefix + update().downloadUrl), urls)
         }
-        assertEquals(listOf(metadataUrl, update().downloadUrl), urls)
     }
 
-    @Test fun failedRouteDoesNotStartFallback() {
+    @Test fun failedManualRouteDoesNotStartFallback() {
         val urls = mutableListOf<String>()
-        repository(route = { AppUpdateRoute.GITHUB }) { url ->
+        repository(route = { AppUpdateRoute.GHFAST }) { url ->
             urls += url
             throw IOException("timeout")
         }.use { assertThrows(IOException::class.java) { it.latest() } }
-        assertEquals(listOf(metadataUrl), urls)
+        assertEquals(listOf("https://ghfast.top/$metadataUrl"), urls)
     }
 
     @Test fun cancellationDoesNotStartFallback() {
@@ -135,7 +151,7 @@ class AppUpdatesTest {
         for (sdk in listOf(19, 20)) assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(o.put("minSdk", sdk).toString()) }
     }
     @Test fun downloadUrlUsesOnlyFixedRepositoryAndValidatedNames() {
-        assertEquals("https://github.com/zhengdianqian/hongguoTV/releases/download/kotlin-v0.9.0-build.1/hongguotv-kotlin-0.9.0-build.1-android8.apk", update().downloadUrl)
+        assertEquals("https://github.com/N3urda/hongguoTV/releases/download/kotlin-v0.9.0-build.1/hongguotv-kotlin-0.9.0-build.1-android8.apk", update().downloadUrl)
         for (value in listOf("../../bad.apk", "evil.apk", "https://example.com/evil.apk", "hongguotv-kotlin-1/2-android8.apk")) {
             val o = json(); o.getJSONObject("apk").put("name", value)
             assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(o.toString()) }

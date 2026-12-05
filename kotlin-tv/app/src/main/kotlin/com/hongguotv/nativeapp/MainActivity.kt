@@ -379,7 +379,7 @@ class MainActivity : Activity() {
     private var recoveryDisplayActive = false
     private var allowSlowRecovery = false
     private var waitForEmptyPlaybackModels = false
-    private val slowRecoveryAllowed get() = allowSlowRecovery
+    private val slowRecoveryAllowed get() = allowSlowRecovery || waitForEmptyPlaybackModels
     private var playbackPreparationUntil = 0L
     private var waitingForPlaybackNetwork = false
     private var recoveryAction: TextView? = null
@@ -697,14 +697,6 @@ class MainActivity : Activity() {
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
         )
-        PlaybackDeviceSession.shared.attachStore(FilePlaybackIdentityStore(filesDir))
-        PlaybackHostMemory.attachStore(
-            PlaybackHostPreferences(getSharedPreferences("native-playback-host", MODE_PRIVATE))
-        )
-        // 冷启动后台静默注册播放身份，首页预取与线路检测不必等用户点播。
-        runCatching {
-            io.execute { runCatching { repository.warmUpPlayback() } }
-        }
         window.decorView.systemUiVisibility =
             View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -1226,11 +1218,8 @@ class MainActivity : Activity() {
                         decoderMode = ::decoderMode,
                         qualityRecovery = qualityRecovery,
                         autoQualityDowngrade = library.autoQualityDowngrade,
-                        // 每次进入推荐页重建后端：画像取当下的搜索/观看/收藏快照，主线程读取无并发问题。
                         profile = LocalUserProfile.from(
-                            library.searches(),
-                            library.history(),
-                            library.favorites(),
+                            library.searches(), library.history(), library.favorites(),
                         ),
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode, decoderRecovery) { library.videoDecoderMode },
@@ -2493,6 +2482,19 @@ class MainActivity : Activity() {
                     })
                     lateinit var updates: TextView
                     updates = setting("检查更新") { updater.show(updates) }
+                    lateinit var route: TextView
+                    route = setting("更新线路  ·  ${updater.updateRoute.label}") {
+                        tvTools.choose(
+                            title = "更新线路",
+                            labels = AppUpdateRoute.entries.map { it.label },
+                            anchor = route,
+                            onChoice = { index ->
+                                updater.updateRoute = AppUpdateRoute.entries[index]
+                                route.text = "更新线路  ·  ${updater.updateRoute.label}"
+                            },
+                            selected = updater.updateRoute.ordinal,
+                        )
+                    }
                 }
                 1 -> {
                     lateinit var qualityButton: TextView
@@ -2515,8 +2517,6 @@ class MainActivity : Activity() {
                     route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
-                    toggle("固定国内 DNS（223.5.5.5）", library.pinnedDns) { library.pinnedDns = it }
-                    setting("我的兴趣画像（依据搜索与观看）") { showProfileKeywords() }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -2571,7 +2571,7 @@ class MainActivity : Activity() {
                 4 -> {
                     lateinit var about: TextView
                     about = setting("关于hongguoTV") {
-                        tvTools.info("关于hongguoTV", "hongguoTV · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n维护：zhengdianqian/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/zhengdianqian/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
+                        tvTools.info("关于hongguoTV", "hongguoTV · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/N3urda/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
                     }
                     lateinit var license: TextView
                     license = setting("开源许可") {
@@ -4437,7 +4437,6 @@ class MainActivity : Activity() {
             when {
                 noPlayableQuality && !library.autoQualityDowngrade -> "已关闭自动降低清晰度，当前档位无法播放，可手动切换清晰度或解码方式。"
                 noPlayableQuality -> lastPlaybackFailure
-                waitForEmptyPlaybackModels -> "所有线路暂时都未返回可播放内容，已停止无意义的自动重试，可稍后手动重试。"
                 decoding && lowerTier != null -> "电视无法解码当前视频，可尝试更低清晰度。"
                 decoding -> "当前解码方式无法播放本集，可尝试切换解码方式。"
                 else -> "$lastPlaybackFailure · 可手动重试"
@@ -4462,8 +4461,7 @@ class MainActivity : Activity() {
         }
         addButton(actions, "返回选集") { returnToDetail(true) }
         addButton(actions, "查看错误详情") { tvTools.info("播放诊断", playbackDiagnostics().trim(), currentFocus) }
-        // 所有线路都空响应属于确定性失败：自动重试只会重复同一结果，直接展示面板等用户手动重试。
-        if (retryable && !sleepStopped && !waitForEmptyPlaybackModels) {
+        if (retryable && !sleepStopped) {
             recoveryAction = addButton(controls, "停止自动重试") {
                 if (autoRecovery) {
                     cancelRecovery()
@@ -5047,8 +5045,7 @@ class MainActivity : Activity() {
                 if (touch) isFocusableInTouchMode = false
                 setOnClickListener { action() }
                 val params = if (compact) lp(0, dp(52)).apply { weight = 1f }
-                    // 横屏按钮增多后收紧间距，避免最后一个按钮被挤出 640dp 窄屏。
-                    else lp(dp(64), dp(52)).apply { rightMargin = dp(8) }
+                    else lp(dp(64), dp(52)).apply { rightMargin = dp(16) }
                 row.addView(this, params)
             }
         val play = item(primary, if (requestedAutoplay) "暂停" else "播放", "transport-play") {

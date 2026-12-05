@@ -713,7 +713,7 @@ class PlaybackQueueTest {
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
         assertEquals(
-            listOf("播放", "选集", "倍速 1×", "清晰度", "弹幕设置", "本集评论", "更多设置"),
+            listOf("播放", "选集", "选季", "倍速 1×", "清晰度", "弹幕设置", "本集评论", "更多设置"),
             (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() },
         )
         assertTrue(primary.getChildAt(0).hasFocus())
@@ -1164,25 +1164,6 @@ class PlaybackQueueTest {
         )
         assertTrue(text.text.toString().contains("播放信息接口返回空响应"))
         assertTrue(get(activity, "playError") == true)
-    }
-
-    @Test
-    fun bothEmptyModelsStopAutomaticRecoveryAndWaitForManualRetry() = fixture { activity, _, _, _ ->
-        val status = TextView(activity)
-        set(activity, "hud", LinearLayout(activity))
-        set(activity, "playbackText", status)
-        set(activity, "progressBar", android.widget.ProgressBar(activity))
-        set(activity, "waitingForFirstFrame", true)
-        val budget = get(activity, "recovery") as RecoveryBudget
-        repeat(budget.fastAttempts) { budget.consume() }
-
-        invoke(activity, "playerFailure", EmptyPlaybackResponseException("stage=mobile-model", allPlaybackModelsEmpty = true))
-
-        // 所有线路都空响应是确定性失败，不再启动无意义的自动重试。
-        assertFalse(get(activity, "autoRecovery") as Boolean)
-        assertTrue(get(activity, "waitForEmptyPlaybackModels") as Boolean)
-        assertTrue(status.text.contains("所有线路"))
-        assertFalse(status.text.contains("快速恢复暂未成功"))
     }
 
     @Test

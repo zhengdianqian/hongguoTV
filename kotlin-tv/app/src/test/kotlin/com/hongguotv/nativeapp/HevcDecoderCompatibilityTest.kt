@@ -44,18 +44,18 @@ class HevcDecoderCompatibilityTest {
         assertEquals(listOf(software), videoDecoderCandidates(listOf(hardware, software), highLevel, VideoDecoderMode.SOFTWARE_ONLY))
     }
 
-    @Test fun automaticModeTrustsDecoderCapabilitiesInsteadOfTheDeclaredLevel() {
+    @Test fun automaticLevelWorkaroundDoesNotAdmitOtherProfilesSizesRatesOrUnknownLevels() {
         val hardware = codec(false)
         val software = codec(true)
         val invalid = listOf(
             highLevel.buildUpon().setCodecs("hvc1.2.4.L186").build(),
             highLevel.buildUpon().setWidth(3840).setHeight(2160).build(),
-            highLevel.buildUpon().setFrameRate(120f).build(),
+            highLevel.buildUpon().setFrameRate(60f).build(),
+            highLevel.buildUpon().setCodecs("hvc1.1.6.L180").build(),
+            highLevel.buildUpon().setCodecs(null).build(),
             highLevel.buildUpon().setWidth(-1).build(),
         )
         invalid.forEach { assertFalse(supportsCompatibleHevc(hardware, it, VideoDecoderMode.AUTOMATIC)) }
-        // 非 L6.2 的声明等级或缺失帧率都仍应优先硬解，否则会出现「能硬解却软解」。
-        assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setCodecs("hvc1.1.6.L180").build(), VideoDecoderMode.AUTOMATIC))
         assertTrue(supportsCompatibleHevc(hardware, highLevel.buildUpon().setFrameRate(-1f).build(), VideoDecoderMode.AUTOMATIC))
         assertFalse(supportsCompatibleHevc(software, highLevel, VideoDecoderMode.AUTOMATIC))
         assertFalse(supportsCompatibleHevc(hardware, highLevel, VideoDecoderMode.SOFTWARE_ONLY))

@@ -16,7 +16,7 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
     fun newerThan(installed: Long, sdk: Int) = versionCode > installed && minSdk <= sdk
     val downloadUrl get() = "$RELEASES/download/$tag/$fileName"
     companion object {
-        const val REPOSITORY = "zhengdianqian/hongguoTV"
+        const val REPOSITORY = "N3urda/hongguoTV"
         const val RELEASES = "https://github.com/$REPOSITORY/releases"
         const val MAX_APK_BYTES = 80L * 1024 * 1024
         fun parse(json: String, sdk: Int = 21): AppUpdate {
@@ -77,27 +77,37 @@ interface AppUpdateSource : java.io.Closeable {
     fun cancel()
 }
 
-enum class AppUpdateRoute(val label: String) {
-    GITHUB("GitHub 直连");
+enum class AppUpdateRoute(val label: String, internal val mirrorHost: String? = null) {
+    AUTOMATIC("自动线路"),
+    GITHUB("GitHub 直连"),
+    GHFAST("ghfast.top", "ghfast.top"),
+    GH_PROXY("gh-proxy.org", "gh-proxy.org");
 
     companion object {
-        fun fromPreference(value: String?): AppUpdateRoute = GITHUB
+        fun fromPreference(value: String?): AppUpdateRoute =
+            entries.firstOrNull { it.name == value } ?: AUTOMATIC
     }
 }
 
 /** Public release files only. The updater uses its own client with no account credentials. */
 internal object UpdateDownloadSources {
-    fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(origin)
+    private val automaticRoutes = AppUpdateRoute.entries.filter { it != AppUpdateRoute.AUTOMATIC }
 
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+    fun urls(origin: String, selection: AppUpdateRoute): List<String> =
+        (if (selection == AppUpdateRoute.AUTOMATIC) automaticRoutes else listOf(selection)).map { route ->
+            route.mirrorHost?.let { "https://$it/$origin" } ?: origin
+        }
+
+    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com") +
+        automaticRoutes.mapNotNull { it.mirrorHost }
 }
 
 class AppUpdateRepository internal constructor(
     private val http: OkHttpClient,
     private val sdk: Int = 21,
-    private val route: () -> AppUpdateRoute = { AppUpdateRoute.GITHUB },
+    private val route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC },
 ) : AppUpdateSource {
-    constructor(sdk: Int = 21, route: () -> AppUpdateRoute = { AppUpdateRoute.GITHUB }) : this(
+    constructor(sdk: Int = 21, route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC }) : this(
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)

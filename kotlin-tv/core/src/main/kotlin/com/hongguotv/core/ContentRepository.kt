@@ -304,7 +304,6 @@ constructor(
             .signPlayback(base, profile + extra, body, now = clock())
         return signedRequest(signed.url, signed).apply {
             if (identity.cookie.isNotBlank()) header("Cookie", identity.cookie)
-            identity.values["device_token"]?.takeIf { it.isNotBlank() }?.let { header("x-tt-token", it) }
         }
     }
 
@@ -327,7 +326,6 @@ constructor(
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
         PlayerSignature().headers(query, payload, identity.values.getValue("device_id"), now)
             .forEach { (key, value) -> request.header(key, value) }
-        identity.values["device_token"]?.takeIf { it.isNotBlank() }?.let { request.header("x-tt-token", it) }
         // The caller may have a catalogue cookie jar; this protocol must remain anonymous.
         val anonymous = client.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
         val raw = fetchPlaybackModel(request, anonymous, trace, PlaybackRequestTrace.Stage.SINGLE)
@@ -1048,19 +1046,6 @@ constructor(
 
     fun shouldDeferPlaybackPrefetch(): Boolean = playbackSession.shouldDeferPlaybackPrefetch(clock())
 
-    /**
-     * 冷启动后台预热：注册或恢复匿名播放身份，失败静默。
-     * 不换号、不占用前台恢复额度；完成后首页预取可直接取流，线路检测也会尽快有结果。
-     */
-    fun warmUpPlayback(): Boolean =
-        try {
-            RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(8)) {
-                playbackSession.warmUp(http)
-            }
-        } catch (_: IOException) {
-            false
-        }
-
     /** v5 model requests use the same anonymous registration across foreground and prefetch. */
     fun streamLadderWithCompatibility(
         id: String,
@@ -1072,7 +1057,7 @@ constructor(
     ): StreamLadder =
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
             val profile = if (speculative) playbackSession.existing()
-                ?: throw PlaybackNotReadyException() else playbackSession.profile(http)
+                ?: throw IOException("播放设备尚未就绪") else playbackSession.profile(http)
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {
@@ -1148,18 +1133,8 @@ constructor(
                             fallback.addSuppressed(PlaybackDiagnosticException("video-tab ${trace.summary()} alternate-model=lf"))
                             throw fallback
                         }
+                        finalEmpty = fallback
                     }
-                    if (lastFailure != null && lastFailure !is EmptyPlaybackResponseException) {
-                        lastFailure.addSuppressed(empty)
-                        // 临时故障在最后一条备用线路耗尽后才抛出：补记失败宿主，诊断与立即抛出路径一致。
-                        lastFailure.addSuppressed(
-                            PlaybackDiagnosticException(
-                                "video-tab ${trace.summary()} alternate-model=${lastHost?.let(PlayRetryPlan::tag) ?: "none"}"
-                            )
-                        )
-                        throw lastFailure
-                    }
-                    finalEmpty = lastFailure as? EmptyPlaybackResponseException
                 }
                 val finalModel = if (finalEmpty == null) "" else " alternate-model=lf/empty"
                 // A timeout is not an empty response. Do not replace a previously good identity on this evidence.
