@@ -52,7 +52,7 @@ class MobilePlaybackTest {
             val request = chain.request()
             requests++
             val payload = if (requests == 1) {
-                assertEquals("reading.snssdk.com", request.url.host)
+                assertEquals("api5-normal-sinfonlinea.fqnovel.com", request.url.host)
                 assertEquals("74732", request.url.queryParameter("version_code"))
                 assertEquals("/novel/player/video_model/v1/", request.url.encodedPath)
                 assertEquals("local-test-only", request.header("X-Medusa"))
@@ -409,7 +409,7 @@ class MobilePlaybackTest {
         assertEquals("https://example.org/video", rendition.url)
         assertEquals(
             listOf(
-                "POST" to "reading.snssdk.com",
+                "POST" to "api5-normal-sinfonlinea.fqnovel.com",
                 "GET" to "api5-normal-sinfonlineb.fqnovel.com",
                 "POST" to "api5-normal-sinfonlineb.fqnovel.com",
             ),

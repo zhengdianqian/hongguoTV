@@ -1,9 +1,7 @@
 name: Sync upstream and tag next release
 
 on:
-  schedule:
-    # 每小时第 17 分钟检查上游是否有新提交（避开整点高峰）。
-    - cron: '17 * * * *'
+  # 仅手动触发：是否合并上游由你决定，避免自动合并悄悄换掉播放实现。
   workflow_dispatch:
 
 permissions:

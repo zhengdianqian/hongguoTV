@@ -93,7 +93,8 @@ internal object MobilePlayback {
         RequestScope.ensureActive()
         val currentApp = signer.currentAppProtocol
         val query = query(device, currentApp) + ("_rticket" to now.toString())
-        val origin = host ?: if (currentApp) "reading.snssdk.com" else PRIMARY_MODEL_HOST
+        // 默认固定主模型线路：reading.snssdk.com 取源偏慢，高码率时会出现持续掉帧。
+        val origin = host ?: PRIMARY_MODEL_HOST
         val endpoint = if (currentApp) "https://$origin/novel/player/video_model/v1/"
             else "https://$origin/novel/player/multi_video_model/player/v1"
         val url = endpoint

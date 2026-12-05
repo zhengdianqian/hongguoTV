@@ -127,7 +127,7 @@ class MobilePlaybackRecoveryTest {
     @Test fun emptyAlternatesAfterPrimaryTimeoutKeepTheSessionAndExplainTheFailedStage() {
         val fixture = Fixture().apply { prime(); requests.clear() }
         val timeout = SocketTimeoutException("fixture")
-        fixture.body = { request -> if (request.url.host == "reading.snssdk.com") throw timeout else "" }
+        fixture.body = { request -> if (request.url.host == "api5-normal-sinfonlinea.fqnovel.com") throw timeout else "" }
 
         val problem = assertThrows(SocketTimeoutException::class.java) {
             fixture.repository().streamLadderWithCompatibility("124")
