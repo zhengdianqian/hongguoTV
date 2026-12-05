@@ -303,7 +303,8 @@ internal fun openStream(
     val prepareDeadline = RequestScope.deadlineAtMost(Long.MAX_VALUE)
     val ladder = try {
         repository.streamLadderWithCompatibility(id, metadataAhead, speculative,
-            acceptable = { it.quality <= maxQuality && supportsRendition(it) }) {
+            acceptable = { it.quality <= maxQuality && supportsRendition(it) },
+            preferredQuality = if (allowQualityFallback && maxQuality >= 1080) maxQuality else null) {
             val cached = recentSources.find(id, maxQuality, allowQualityFallback)
             // Session recovery can invoke this callback twice; share and close one validation job.
             if (cached != null && validation == null) {

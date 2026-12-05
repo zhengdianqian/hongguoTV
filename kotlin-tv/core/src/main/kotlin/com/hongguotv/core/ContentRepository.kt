@@ -724,11 +724,30 @@ constructor(
         require(ids.all { it.matches(Regex("[0-9]{1,30}")) })
         val result = synchronized(producerCredits) { producerCredits.filterKeys { it in ids } }.toMutableMap()
         for (batch in ids.distinct().filterNot { it in result }.chunked(20)) {
-            val signed = signer.sign(
-                "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/multi-detail/v1/",
-                VendorConstants.device + mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
+            // 制作方接口偶尔单线路不可达：按接口线路依次回退，全部失败只丢这一批，不阻塞详情页。
+            val hosts = listOf(
+                "api5-normal-sinfonlinec.fqnovel.com",
+                "api5-normal-sinfonlineb.fqnovel.com",
+                "api5-normal-sinfonlinea.fqnovel.com",
             )
-            val rows = Producers.parse(JSONObject(text(signed.url, signed))).filterKeys { it in batch }
+            var rows: Map<String, ProducerCredit> = emptyMap()
+            for (host in hosts) {
+                val signed = signer.sign(
+                    "https://$host/reading/bookapi/multi-detail/v1/",
+                    VendorConstants.device + mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
+                )
+                try {
+                    rows = Producers.parse(JSONObject(text(signed.url, signed))).filterKeys { it in batch }
+                    break
+                } catch (failure: IOException) {
+                    RequestScope.ensureActive()
+                    rows = emptyMap()
+                    // 只有线路级故障才换 host；业务错误直接上抛，避免重复请求掩盖真实原因。
+                    val routeFailure = failure is java.net.SocketTimeoutException ||
+                        failure is java.net.ConnectException || failure is java.net.UnknownHostException
+                    if (!routeFailure) throw failure
+                }
+            }
             result.putAll(rows)
             synchronized(producerCredits) {
                 producerCredits.putAll(rows)
@@ -1063,6 +1082,7 @@ constructor(
         metadataAhead: List<String> = emptyList(),
         speculative: Boolean = false,
         acceptable: (Rendition) -> Boolean = { true },
+        preferredQuality: Int? = null,
         onPrimaryEmpty: (() -> Unit)? = null,
     ): StreamLadder =
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
@@ -1071,11 +1091,12 @@ constructor(
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {
-                mobileStreamLadder(id, identity, speculative, acceptable, onPrimaryEmpty, pinnedHost).also {
-                    RequestScope.ensureActive()
-                    if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
-                    identity.recordPlayableModel()
-                }
+                val built = mobileStreamLadder(id, identity, speculative, acceptable, onPrimaryEmpty, pinnedHost)
+                RequestScope.ensureActive()
+                if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
+                identity.recordPlayableModel()
+                if (preferredQuality == null || speculative) built
+                else addPreferredQuality(built, id, identity, pinnedHost, preferredQuality, acceptable)
             } catch (failure: IOException) {
                 RequestScope.ensureActive()
                 if (!speculative && pinnedRoute != null && (PlayRetryPlan.temporary(failure) || modelTimedOut(failure))) {
@@ -1095,6 +1116,34 @@ constructor(
                 }
             }
         }
+
+    /** 单集接口常只给 720P，而列表接口有 1080P：缺首选清晰度时单独补一次，失败绝不替换可播列表。 */
+    private fun addPreferredQuality(
+        ladder: StreamLadder,
+        id: String,
+        profile: PlaybackDeviceSession.Profile,
+        pinnedHost: String?,
+        preferredQuality: Int,
+        acceptable: (Rendition) -> Boolean,
+    ): StreamLadder {
+        if (ladder.renditions.any { it.quality == preferredQuality && acceptable(it) }) return ladder
+        val now = System.nanoTime()
+        val limit = RequestScope.deadlineAtMost(now + TimeUnit.MILLISECONDS.toNanos(1200))
+        if (limit - now < TimeUnit.MILLISECONDS.toNanos(200)) return ladder
+        return try {
+            RequestScope.withDeadline(limit) {
+                val host = pinnedHost ?: PlayRetryPlan.host(0)
+                val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+                val model = tabVideoModel(id, profile, transport = transport, strict = true, mobileV5 = true, host = host)
+                    ?.optJSONObject("video_model") ?: return@withDeadline ladder
+                val upgrades = PlaybackModels.renditions(model).filter { it.quality == preferredQuality && acceptable(it) }
+                if (upgrades.isEmpty()) ladder else StreamLadder(ladder.renditions + upgrades)
+            }
+        } catch (_: IOException) {
+            RequestScope.ensureActive()
+            ladder
+        }
+    }
 
     private fun mobileStreamLadder(
         id: String,
