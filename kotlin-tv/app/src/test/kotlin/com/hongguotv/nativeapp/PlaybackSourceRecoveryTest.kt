@@ -24,7 +24,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26])
 class PlaybackSourceRecoveryTest {
-    private val emptyModelRound = listOf("primary", "backup", "backup", "backup", "primary")
+    // 合并后一轮 = 主 POST 空 → B/HL/LF 三条 tab GET 全空 → 备用线路逐条 POST（B/HL/LF）全空。
+    private val emptyModelRound =
+        listOf("primary", "backup", "backup", "backup", "primary", "primary", "primary")
 
     private class Fixture {
         private val mp4 = ByteBuffer.allocate(16)
@@ -84,7 +86,7 @@ class PlaybackSourceRecoveryTest {
             primaryEmpty = true
         }
 
-        fun assertWarmRecoveryRequests(modelAttempts: Int = 4, backupAttempts: Int = 6) {
+        fun assertWarmRecoveryRequests(modelAttempts: Int = 8, backupAttempts: Int = 6) {
             assertEquals("primary", requests.first())
             assertEquals(mapOf("primary" to modelAttempts, "backup" to backupAttempts, "cdn" to 1), requests.groupingBy { it }.eachCount())
         }
@@ -130,6 +132,7 @@ class PlaybackSourceRecoveryTest {
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open("10102") }
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open(speculative = true) }
         assertThrows(EmptyPlaybackResponseException::class.java) { fixture.open(quality = 480) }
+        // 首开换号重试一轮，随后 speculative 只发主请求，最后再走一轮基础线路。
         assertEquals(emptyModelRound + emptyModelRound + "primary" + emptyModelRound, fixture.requests)
     }
 

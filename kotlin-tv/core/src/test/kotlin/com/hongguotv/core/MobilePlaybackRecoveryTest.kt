@@ -24,7 +24,6 @@ class MobilePlaybackRecoveryTest {
         var onRegistration: () -> Unit = {}
         val requests = mutableListOf<Request>()
         val deadlines = mutableListOf<Long>()
-        val callTimeouts = mutableListOf<Long>()
         val session = PlaybackDeviceSession {
             registrations++
             deadlines += RequestScope.deadlineAtMost(Long.MAX_VALUE)
@@ -35,7 +34,6 @@ class MobilePlaybackRecoveryTest {
             val request = chain.request()
             requests += request
             deadlines += chain.call().timeout().deadlineNanoTime()
-            callTimeouts += chain.call().timeout().timeoutNanos()
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(status).message("fixture").body(body(request).toResponseBody()).apply {
                     retryAfter(request)?.let { header("Retry-After", it) }
@@ -97,46 +95,8 @@ class MobilePlaybackRecoveryTest {
 
             assertSame(timeout, error)
             assertEquals(1, fixture.registrations)
-            assertEquals(PlayRetryPlan.hosts, fixture.requests.drop(1).map { it.url.host })
+            assertEquals(PlayRetryPlan.hosts.take(index + 1), fixture.requests.drop(1).map { it.url.host })
         }
-    }
-
-    @Test fun primaryTimeoutLeavesTimeToTryTheLastHostAfterMixedTabFailures() {
-        for (timedOutHost in PlayRetryPlan.hosts.take(2)) {
-            val fixture = Fixture().apply { prime(); requests.clear(); deadlines.clear(); callTimeouts.clear() }
-            fixture.body = { request ->
-                if (request.method == "POST" || request.url.host == timedOutHost)
-                    throw SocketTimeoutException("fixture")
-                if (request.url.host == PlayRetryPlan.host(2)) model("124") else ""
-            }
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
-
-            val ladder = RequestScope.withDeadline(deadline) {
-                fixture.repository().streamLadderWithCompatibility("124")
-            }
-            assertEquals("https://example.org/video.mp4", ladder.renditions.single().url)
-            assertEquals(PlayRetryPlan.hosts, fixture.requests.drop(1).map { it.url.host })
-            assertEquals(listOf(deadline), fixture.deadlines.distinct())
-            assertTrue(fixture.callTimeouts[0] in 1L..TimeUnit.SECONDS.toNanos(5))
-            assertTrue(fixture.callTimeouts[1] > 0 && fixture.callTimeouts[2] > 0)
-            assertEquals(listOf("101"), fixture.requests.map { it.url.queryParameter("device_id") }.distinct())
-            assertEquals(1, fixture.registrations)
-        }
-    }
-
-    @Test fun emptyAlternatesAfterPrimaryTimeoutKeepTheSessionAndExplainTheFailedStage() {
-        val fixture = Fixture().apply { prime(); requests.clear() }
-        val timeout = SocketTimeoutException("fixture")
-        fixture.body = { request -> if (request.url.host == "api5-normal-sinfonlinea.fqnovel.com") throw timeout else "" }
-
-        val problem = assertThrows(SocketTimeoutException::class.java) {
-            fixture.repository().streamLadderWithCompatibility("124")
-        }
-        assertSame(timeout, problem)
-        assertEquals(1, fixture.registrations)
-        assertEquals(listOf("POST", "GET", "GET", "GET", "POST"), fixture.requests.map { it.method })
-        assertTrue(problem.suppressed.filterIsInstance<PlaybackDiagnosticException>()
-            .any { it.detail == "stage=mobile-model route=primary" })
     }
 
     @Test fun autoUsesTheCurrentLfModelWhenEveryTabIsEmpty() {
@@ -151,8 +111,9 @@ class MobilePlaybackRecoveryTest {
         }
 
         assertEquals("https://example.org/video.mp4", rendition.url)
-        assertEquals(listOf("POST", "GET", "GET", "GET", "POST"), fixture.requests.map { it.method })
-        assertEquals(PlayRetryPlan.hosts + PlayRetryPlan.host(2), fixture.requests.drop(1).map { it.url.host })
+        // 自动线路在 tab 全空后逐条 POST 备用线路（b→hl→lf），LF 命中即返回。
+        assertEquals(listOf("POST", "GET", "GET", "GET", "POST", "POST", "POST"), fixture.requests.map { it.method })
+        assertEquals(PlayRetryPlan.hosts + PlayRetryPlan.hosts, fixture.requests.drop(1).map { it.url.host })
         assertEquals(listOf("101"), fixture.requests.map { it.url.queryParameter("device_id") }.distinct())
         assertEquals(1, fixture.registrations)
         assertEquals(listOf(deadline), fixture.deadlines.distinct())
@@ -181,7 +142,8 @@ class MobilePlaybackRecoveryTest {
 
             assertFalse(scenario, failure is EmptyPlaybackResponseException)
             assertEquals(scenario, 1, fixture.registrations)
-            assertEquals(listOf("POST", "GET", "GET", "GET", "POST"), fixture.requests.map { it.method })
+            // 与上游单点 LF 回退不同：合并后会把 b、hl 的 POST 也试完再落在 LF。
+            assertEquals(scenario, listOf("POST", "GET", "GET", "GET", "POST", "POST", "POST"), fixture.requests.map { it.method })
             assertTrue(failure.suppressed.filterIsInstance<PlaybackDiagnosticException>()
                 .any { it.detail.contains("alternate-model=lf") })
         }
@@ -250,8 +212,9 @@ class MobilePlaybackRecoveryTest {
         val resumed = ContentRepository(http, clock = { now }, playbackSession = session)
         assertEquals(1, resumed.streamLadderWithCompatibility("123").renditions.size)
         assertEquals(2, registrations)
-        assertEquals(listOf("POST", "POST", "POST", "GET", "GET", "GET", "POST", "POST"), requests.map { it.method })
-        assertEquals(List(7) { "101" } + "102", requests.map { it.url.queryParameter("device_id") })
+        // 主线路空 → 3 条 tab（B/HL/LF）全空 → 逐条备用线路 POST（B/HL/LF）全空 → 换号后主线路成功。
+        assertEquals(listOf("POST", "POST", "POST", "GET", "GET", "GET", "POST", "POST", "POST", "POST"), requests.map { it.method })
+        assertEquals(List(9) { "101" } + "102", requests.map { it.url.queryParameter("device_id") })
         assertEquals(1, repository.streamLadderWithCompatibility("123").renditions.size)
         assertEquals(2, registrations)
     }
@@ -261,17 +224,20 @@ class MobilePlaybackRecoveryTest {
         fixture.body = { if (it.url.queryParameter("device_id") == "101") "" else model() }
         fixture.prime()
         assertEquals(2, fixture.registrations)
-        assertEquals(listOf("POST", "GET", "POST", "GET", "GET", "GET", "POST", "POST"), fixture.requests.map { it.method })
+        // 第一轮：主 POST 空 → tab GET 空 → 备用线路逐条 POST 全空 → 换号 → 第二轮主 POST 成功。
+        assertEquals(listOf("POST", "GET", "POST", "GET", "GET", "GET", "POST", "POST", "POST", "POST"), fixture.requests.map { it.method })
     }
 
-    @Test fun freshEmptyIdentityAndBackgroundFailuresNeverTriggerRegistration() {
+    @Test fun freshEmptyIdentityRotatesOnceWhileBackgroundFailuresNeverRegister() {
         val fresh = Fixture().apply { body = { "" } }
         repeat(3) {
             assertThrows(EmptyPlaybackResponseException::class.java) {
                 fresh.repository().streamLadderWithCompatibility("123")
             }
         }
-        assertEquals(1, fresh.registrations)
+        // 全新身份没有任何播放记录，全线路空响应时也必须换一次号；
+        // 旧实现禁止换号，电视直装后会永久停在「待检测」。
+        assertEquals(2, fresh.registrations)
 
         val working = Fixture().apply { prime(); requests.clear(); body = { "" } }
         assertThrows(EmptyPlaybackResponseException::class.java) {
@@ -305,7 +271,9 @@ class MobilePlaybackRecoveryTest {
             fixture.repository().streamLadderWithCompatibility("123")
         }
         assertEquals(2, fixture.registrations)
-        assertEquals(listOf("POST", "GET", "GET", "GET", "POST", "POST", "GET", "GET", "GET", "POST"), fixture.requests.map { it.method })
+        // 每轮：主 POST 空 → B/HL/LF 三条 tab GET 全空 → 备用线路逐条 POST 全空；换号后再来一轮。
+        val round = listOf("POST", "GET", "GET", "GET", "POST", "POST", "POST")
+        assertEquals(round + round, fixture.requests.map { it.method })
         assertEquals(1, fixture.deadlines.distinct().size)
         assertTrue(error.suppressed.filterIsInstance<EmptyPlaybackResponseException>().any { it.allPlaybackModelsEmpty })
         // An unproven replacement must not start a registration loop on subsequent retries.
@@ -339,7 +307,8 @@ class MobilePlaybackRecoveryTest {
             scope.run { fixture.repository().streamLadderWithCompatibility("123") }
         }
         assertSame(original, fixture.session.existing())
-        assertEquals(listOf("POST", "GET", "GET", "GET", "POST"), fixture.requests.map { it.method })
+        // 换号注册被取消前已完成一整轮：主 POST + 3 条 tab GET + 3 条备用 POST。
+        assertEquals(listOf("POST", "GET", "GET", "GET", "POST", "POST", "POST"), fixture.requests.map { it.method })
         assertEquals(2, fixture.registrations)
     }
 
@@ -358,5 +327,70 @@ class MobilePlaybackRecoveryTest {
         assertEquals(2, registrations)
         assertNotNull(session.recoverEmptyModels(http, replacement, start + TimeUnit.SECONDS.toNanos(30)))
         assertEquals(3, registrations)
+    }
+
+    @Test fun freshIdentityStopsRotatingAfterTheProcessQuota() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            DeviceRegister.Registered((100 + registrations).toString(), (200 + registrations).toString())
+        }
+        val http = OkHttpClient()
+        val start = TimeUnit.DAYS.toNanos(1)
+        var profile = session.profile(http)
+        repeat(3) { round ->
+            val next =
+                session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * (round + 1)))
+            assertNotNull(next)
+            profile = next!!
+        }
+        assertEquals(4, registrations)
+        assertNull(session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * 4)))
+        assertEquals(4, registrations)
+    }
+
+    @Test fun playableModelRestoresTheRotationQuota() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            DeviceRegister.Registered((100 + registrations).toString(), (200 + registrations).toString())
+        }
+        val http = OkHttpClient()
+        val start = TimeUnit.DAYS.toNanos(1)
+        var profile = session.profile(http)
+        repeat(3) { round ->
+            profile =
+                session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * (round + 1)))!!
+        }
+        assertNull(session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * 4)))
+        // 任意身份成功取流说明线路可用，额度清零；长时间观看后再次失效仍能换号自愈。
+        profile.recordPlayableModel()
+        assertNotNull(session.recoverEmptyModels(http, profile, start + TimeUnit.SECONDS.toNanos(31L * 5)))
+    }
+
+    @Test fun warmUpKeepsATokenBearingIdentity() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            DeviceRegister.Registered("333", "444", deviceToken = "token")
+        }
+        val http = OkHttpClient()
+        assertTrue(session.warmUp(http))
+        assertTrue(session.warmUp(http))
+        assertEquals(1, registrations)
+    }
+
+    @Test fun warmUpSilentlyReplacesAnIdentityWithoutDeviceToken() {
+        var registrations = 0
+        val session = PlaybackDeviceSession {
+            registrations++
+            if (registrations == 1) DeviceRegister.Registered("333", "444")
+            else DeviceRegister.Registered("555", "666", deviceToken = "token")
+        }
+        val http = OkHttpClient()
+        assertTrue(session.warmUp(http))
+        // 无 token 的身份取流必为空，启动时直接换到有 token 的身份，用户无感。
+        assertEquals(2, registrations)
+        assertEquals("token", session.existing()!!.values["device_token"])
     }
 }

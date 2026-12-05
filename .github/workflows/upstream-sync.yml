@@ -1,7 +1,7 @@
 name: Sync upstream and tag next release
 
 on:
-  # 仅手动触发：是否合并上游由你决定，避免自动合并悄悄换掉播放实现。
+  # 仅手动触发：是否合并上游由你决定，不再自动同步。
   workflow_dispatch:
 
 permissions:

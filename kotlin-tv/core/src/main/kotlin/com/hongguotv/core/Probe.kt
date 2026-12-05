@@ -7,6 +7,35 @@ import okhttp3.OkHttpClient
 fun main(args: Array<String>) {
     val repository = if (args.contains("--http1")) ContentRepository(http = OkHttpClient.Builder()
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build()) else ContentRepository()
+    if (args.contains("--verify-store")) {
+        val idx = args.indexOf("--verify-store")
+        val saved = org.json.JSONObject(java.io.File(args[idx + 1]).readText())
+        val episode = args[idx + 2]
+        val stored = PlaybackIdentity(
+            deviceId = saved.getString("device_id"),
+            installId = saved.getString("iid"),
+            deviceToken = saved.getString("device_token"),
+            cookies = emptyMap(),
+            cdid = saved.getString("cdid"),
+            savedAt = System.currentTimeMillis(),
+        )
+        val session = PlaybackDeviceSession()
+        session.attachStore(object : PlaybackIdentityStore {
+            override fun load(): PlaybackIdentity = stored
+            override fun save(identity: PlaybackIdentity) = Unit
+        })
+        val repository = ContentRepository(playbackSession = session)
+        val ladder = repository.streamLadderWithCompatibility(episode)
+        println("store tiers=" + ladder.renditions.joinToString { "${it.quality}:${it.codec}" })
+        return
+    }
+    if (args.contains("--verify-mobile")) {
+        val idx = args.indexOf("--verify-mobile")
+        val id = args.getOrNull(idx + 1) ?: error("用法: --verify-mobile <seriesId>")
+        val ladder = repository.streamLadderWithCompatibility(id)
+        println("mobile tiers=" + ladder.renditions.joinToString { "${it.quality}:${it.codec}" })
+        return
+    }
     if (args.contains("--verify-directory")) {
         try {
             for ((series, minimumCount) in listOf("7709114780467858456" to 210, "7710503618658454553" to 78)) {

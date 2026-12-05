@@ -190,12 +190,6 @@ internal class PublicFeedBackend(
         startupCache?.clearSource(cacheIdentity, source)
     }
 
-    /** 本地画像只重排不增删：命中搜索词或观看/收藏关键词的作品上浮，其余保持上游顺序。 */
-    private fun personalize(page: CatalogPage): CatalogPage {
-        val ranked = profile.rank(page.items)
-        return if (ranked === page.items) page else page.copy(items = ranked)
-    }
-
     override fun recommendations(page: Int, cursor: RecommendationCursor) =
         timed("recommendations") {
             personalize(
@@ -217,6 +211,12 @@ internal class PublicFeedBackend(
                 }
             )
         }
+
+    /** 本地画像只重排不增删：命中搜索词或观看/收藏关键词的作品上浮，其余保持上游顺序。 */
+    private fun personalize(page: CatalogPage): CatalogPage {
+        val ranked = profile.rank(page.items)
+        return if (ranked === page.items) page else page.copy(items = ranked)
+    }
 
     override fun catalog(category: DramaCategory, page: Int) =
         repository.discover(category, page = page)
@@ -354,8 +354,20 @@ internal class PublicFeedBackend(
     }
 
     // 后台只轻量准备一次，不消耗前台恢复额度；成功后立即交付视频索引。
+    // 若失败原因是身份未就绪或全线路空响应，升级为前台路径：注册身份并在空响应时换号重试，
+    // 这样直装新版本也能在后台完成线路检测，而不是等用户点播失败。
     override fun preload(series: Series): TrialClip {
-        val prepared = trial(series, speculative = true)
+        val prepared =
+            try {
+                trial(series, speculative = true)
+            } catch (problem: Throwable) {
+                RequestScope.ensureActive()
+                if (problem !is EmptyPlaybackResponseException &&
+                    problem !is PlaybackDeviceRegistrationException &&
+                    problem !is PlaybackNotReadyException
+                ) throw problem
+                trial(series, speculative = false)
+            }
         try {
             prepared.video.warm(512 * 1024)
             return prepared

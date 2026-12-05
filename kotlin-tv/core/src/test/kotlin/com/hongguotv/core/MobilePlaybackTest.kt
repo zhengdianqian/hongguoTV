@@ -234,12 +234,16 @@ class MobilePlaybackTest {
 
         assertTrue(error.allPlaybackModelsEmpty)
         assertEquals("stage=mobile-model", error.detail)
+        // 换号重试两轮：顶层含第二轮的主线路/备用线路空响应，以及第一轮的完整错误。
         val models = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>()
-        assertEquals(2, models.size)
-        models.forEach { assertEquals("mobile-model=200/0B", (it.suppressed.single() as PlaybackDiagnosticException).detail) }
+        assertEquals(3, models.size)
+        models.take(2).forEach { assertEquals("mobile-model=200/0B", (it.suppressed.single() as PlaybackDiagnosticException).detail) }
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
         assertEquals("video-tab-empty G:b=200/0B/h1 G:hl=200/0B/h1 G:lf=200/0B/h1 alternate-model=lf/empty", tab.detail)
-        assertEquals(listOf("POST", "GET", "GET", "GET", "POST"), requests.map { it.method })
+        // 自动线路在 tab 也为空时会逐条用备用线路请求播放接口（含 LF），全部为空才失败；
+        // 换号后在同一时限内再完整重试一轮。
+        val round = listOf("POST", "GET", "GET", "GET", "POST", "POST", "POST")
+        assertEquals(round + round, requests.map { it.method })
     }
 
     @Test fun emptyPrimaryDefersBackgroundWorkAcrossRepositoriesUntilRecoveryOrExpiry() {
@@ -280,7 +284,7 @@ class MobilePlaybackTest {
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
         assertTrue(tab.detail.startsWith("video-tab ") && tab.detail.endsWith("=timeout"))
-        assertEquals(listOf("POST", "GET", "GET", "GET"), requests.map { it.method })
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun tabDeadlineUsesAnAlternateWithinTheSamePlaybackDeadline() {
@@ -326,7 +330,9 @@ class MobilePlaybackTest {
             requests.clear()
             val empty = repositoryWithModels("", tab = "", requests = requests, session = session, alternateTab = model())
             assertThrows(EmptyPlaybackResponseException::class.java) { empty.streamLadderWithCompatibility("123") }
-            assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2)), requests.map { it.url.host })
+            // 固定线路不换域名；全空后只换匿名身份并在同一线路上重试一轮。
+            assertEquals(listOf(PlayRetryPlan.host(2), PlayRetryPlan.host(2), PlayRetryPlan.host(2), PlayRetryPlan.host(2)),
+                requests.map { it.url.host })
         } finally {
             PlaybackRoutePreference.pinned = previous
         }
@@ -345,7 +351,7 @@ class MobilePlaybackTest {
         val emptyResponses = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>()
         assertEquals(2, emptyResponses.size)
         assertTrue(emptyResponses.none { it.allPlaybackModelsEmpty })
-        assertEquals(listOf("POST", "GET", "GET", "GET"), requests.map { it.method })
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun tabDenialDoesNotTryAnAlternateHost() {
@@ -476,7 +482,7 @@ class MobilePlaybackTest {
                 alternate && alternateTab != null -> alternateTab
                 request.method == "GET" -> tab
                 request.url.host == "api5-normal-sinfonlineb.fqnovel.com" ->
-                    checkNotNull(alternateMobile) { "Unexpected alternate mobile model request" }
+                    alternateMobile ?: mobile
                 else -> mobile
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)

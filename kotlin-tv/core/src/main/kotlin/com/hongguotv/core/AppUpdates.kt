@@ -77,37 +77,27 @@ interface AppUpdateSource : java.io.Closeable {
     fun cancel()
 }
 
-enum class AppUpdateRoute(val label: String, internal val mirrorHost: String? = null) {
-    AUTOMATIC("自动线路"),
-    GITHUB("GitHub 直连"),
-    GHFAST("ghfast.top", "ghfast.top"),
-    GH_PROXY("gh-proxy.org", "gh-proxy.org");
+enum class AppUpdateRoute(val label: String) {
+    GITHUB("GitHub 直连");
 
     companion object {
-        fun fromPreference(value: String?): AppUpdateRoute =
-            entries.firstOrNull { it.name == value } ?: AUTOMATIC
+        fun fromPreference(value: String?): AppUpdateRoute = GITHUB
     }
 }
 
 /** Public release files only. The updater uses its own client with no account credentials. */
 internal object UpdateDownloadSources {
-    private val automaticRoutes = AppUpdateRoute.entries.filter { it != AppUpdateRoute.AUTOMATIC }
+    fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(origin)
 
-    fun urls(origin: String, selection: AppUpdateRoute): List<String> =
-        (if (selection == AppUpdateRoute.AUTOMATIC) automaticRoutes else listOf(selection)).map { route ->
-            route.mirrorHost?.let { "https://$it/$origin" } ?: origin
-        }
-
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com") +
-        automaticRoutes.mapNotNull { it.mirrorHost }
+    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 }
 
 class AppUpdateRepository internal constructor(
     private val http: OkHttpClient,
     private val sdk: Int = 21,
-    private val route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC },
+    private val route: () -> AppUpdateRoute = { AppUpdateRoute.GITHUB },
 ) : AppUpdateSource {
-    constructor(sdk: Int = 21, route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC }) : this(
+    constructor(sdk: Int = 21, route: () -> AppUpdateRoute = { AppUpdateRoute.GITHUB }) : this(
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)

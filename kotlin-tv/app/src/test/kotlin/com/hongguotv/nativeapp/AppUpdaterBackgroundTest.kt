@@ -24,22 +24,20 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class AppUpdaterBackgroundTest {
     @Test
-    fun selectedRouteSurvivesRecreationAndAllowsAFreshCheck() {
+    fun updateChannelIsAlwaysGitHubAndIgnoresLegacyRoutePreference() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
         val preferences = activity.getSharedPreferences("app_updates", 0)
-        preferences.edit().putString("route", "unknown-route").putLong("last_attempt", 1234L)
+        preferences.edit().putString("route", "gh-proxy.org").putLong("last_attempt", 1234L)
             .putBoolean("automatic", false).commit()
         val updater = AppUpdater(activity) { false }
         try {
-            assertEquals(AppUpdateRoute.AUTOMATIC, updater.updateRoute)
-            updater.updateRoute = AppUpdateRoute.GH_PROXY
-            assertFalse(preferences.contains("last_attempt"))
+            assertEquals(AppUpdateRoute.GITHUB, updater.updateRoute)
             assertFalse(preferences.getBoolean("automatic", true))
 
             val recreated = AppUpdater(activity) { false }
             try {
-                assertEquals(AppUpdateRoute.GH_PROXY, recreated.updateRoute)
+                assertEquals(AppUpdateRoute.GITHUB, recreated.updateRoute)
             } finally {
                 recreated.destroy()
             }
