@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import zipfile
 import importlib.util
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -122,8 +123,21 @@ def release_including_draft(tag, required=True):
     owner, name = REPOSITORY.split('/')
     query = ('query($owner: String!, $name: String!, $tag: String!) {'
              ' repository(owner: $owner, name: $name) { release(tagName: $tag) { databaseId } } }')
-    result = json.loads(run('gh', 'api', 'graphql', '-f', 'query=' + query,
-                            '-f', 'owner=' + owner, '-f', 'name=' + name, '-f', 'tag=' + tag))
+    # GitHub 偶发 502/503/504 网关错误，发布流程不能因此中断：短暂重试后仍失败，
+    # 按“没有草稿”处理；若实际存在同名 Release，随后的创建调用会给出明确冲突错误。
+    for attempt in range(5):
+        try:
+            result = json.loads(run('gh', 'api', 'graphql', '-f', 'query=' + query,
+                                    '-f', 'owner=' + owner, '-f', 'name=' + name, '-f', 'tag=' + tag))
+            break
+        except subprocess.CalledProcessError as error:
+            output = (getattr(error, 'output', '') or '') + str(error)
+            transient = any(code in output for code in ('HTTP 5', 'timeout', 'timed out', 'connection reset'))
+            if not transient or attempt == 4:
+                if transient:
+                    return None
+                raise
+            time.sleep(5 * (attempt + 1))
     found = ((result.get('data') or {}).get('repository') or {}).get('release')
     require(found is not None or not required, 'Release missing from repository')
     return api('releases/' + str(found['databaseId'])) if found else None
