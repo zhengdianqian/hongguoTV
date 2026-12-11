@@ -266,12 +266,9 @@ internal fun openStream(
 ): OpenedStream? {
     fun prepare(ladder: StreamLadder): OpenedStream? {
         var rejectedTrack: VideoTracks.Track? = null
-        // Choose the source tier BEFORE device filtering. A rejected high tier must not silently
-        // become a lower tier when the user disabled automatic quality changes.
-        val highest = ladder.renditions.filter { it.quality <= maxQuality }.maxOfOrNull { it.quality }
-        for (rendition in ladder.playbackOrder(maxQuality) {
-            (allowQualityFallback || it.quality == highest) && supportsRendition(it)
-        }) {
+        // 所选清晰度优先（playbackOrder 自高到低）：目标档没有可播片源（缺失、解码不支持或头部
+        // 校验不通过）时逐级下降；有可播的目标档时绝不会降档，锁定清晰度也不再整集报错。
+        for (rendition in ladder.playbackOrder(maxQuality) { supportsRendition(it) }) {
             val video = RemoteVideo(http, rendition.toStreamInfo())
             try {
                 video.prepare(initialBytes)
@@ -304,7 +301,7 @@ internal fun openStream(
     val ladder = try {
         repository.streamLadderWithCompatibility(id, metadataAhead, speculative,
             acceptable = { it.quality <= maxQuality && supportsRendition(it) },
-            preferredQuality = if (allowQualityFallback && maxQuality >= 1080) maxQuality else null) {
+            preferredQuality = maxQuality.takeIf { it >= 1080 }) {
             val cached = recentSources.find(id, maxQuality, allowQualityFallback)
             // Session recovery can invoke this callback twice; share and close one validation job.
             if (cached != null && validation == null) {

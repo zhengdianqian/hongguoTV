@@ -87,9 +87,14 @@ enum class AppUpdateRoute(val label: String) {
 
 /** Public release files only. The updater uses its own client with no account credentials. */
 internal object UpdateDownloadSources {
-    fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(origin)
+    /** GitCode 镜像仓库（国内下载地址），与 GitHub 同名发布文件一一对应。 */
+    const val GITCODE_REPOSITORY = "gcw_SJfJuNGT/hongguoTV"
 
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+    /** GitHub 直连优先，失败时自动回退 GitCode 镜像（国内可达）；两源同名同内容，按顺序尝试、首个成功即停。 */
+    fun urls(origin: String, selection: AppUpdateRoute): List<String> =
+        listOf(origin, origin.replaceFirst("https://github.com/${AppUpdate.REPOSITORY}/", "https://gitcode.com/$GITCODE_REPOSITORY/"))
+
+    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "gitcode.com")
 }
 
 class AppUpdateRepository internal constructor(

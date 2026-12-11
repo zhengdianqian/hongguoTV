@@ -16,6 +16,14 @@ import java.security.MessageDigest
 class AppUpdatesTest {
     private val bytes = "signed-apk-test-bytes".toByteArray()
     private val metadataUrl = "${AppUpdate.RELEASES}/latest/download/update.json"
+    private val gitcodeMetadataUrl = metadataUrl.replaceFirst(
+        "https://github.com/${AppUpdate.REPOSITORY}/",
+        "https://gitcode.com/${UpdateDownloadSources.GITCODE_REPOSITORY}/",
+    )
+    private fun gitcodeUrl(url: String) = url.replaceFirst(
+        "https://github.com/${AppUpdate.REPOSITORY}/",
+        "https://gitcode.com/${UpdateDownloadSources.GITCODE_REPOSITORY}/",
+    )
     private fun json() = JSONObject().put("schema", 1).put("packageName", "com.hongguotv.nativeapp")
         .put("versionCode", 10001).put("versionName", "0.9.0+1").put("minSdk", 26).put("tag", "kotlin-v0.9.0-build.1")
         .put("apk", JSONObject().put("name", "hongguotv-kotlin-0.9.0-build.1-android8.apk").put("size", bytes.size)
@@ -64,22 +72,31 @@ class AppUpdatesTest {
         }
     }
 
-    @Test fun metadataUsesGitHubOnly() {
+    @Test fun metadataPrefersGitHubWhenAvailable() {
         val urls = mutableListOf<String>()
         repository { url -> urls += url; json().toString().toByteArray() }.use {
             assertEquals(update(), it.latest())
         }
         assertEquals(listOf(metadataUrl), urls)
     }
-    @Test fun networkFailureDoesNotTryOtherHosts() {
+    @Test fun metadataFallsBackToGitCodeWhenGitHubFails() {
+        val urls = mutableListOf<String>()
+        repository { url ->
+            urls += url
+            if (url.startsWith("https://github.com/")) throw IOException("timeout")
+            json().toString().toByteArray()
+        }.use { assertEquals(update(), it.latest()) }
+        assertEquals(listOf(metadataUrl, gitcodeMetadataUrl), urls)
+    }
+    @Test fun metadataFailureTriesBothSourcesBeforeReportingError() {
         val urls = mutableListOf<String>()
         repository { url ->
             urls += url
             throw IOException("timeout")
         }.use { assertThrows(IOException::class.java) { it.latest() } }
-        assertEquals(listOf(metadataUrl), urls)
+        assertEquals(listOf(metadataUrl, gitcodeMetadataUrl), urls)
     }
-    @Test fun corruptApkIsRejectedWithoutTryingOtherHosts() = withFile { file ->
+    @Test fun corruptApkIsRejectedAcrossBothSources() = withFile { file ->
         val urls = mutableListOf<String>()
         repository { url ->
             urls += url
@@ -87,12 +104,12 @@ class AppUpdatesTest {
         }.use { source ->
             assertThrows(IOException::class.java) { source.download(update(), file) {} }
         }
-        assertEquals(listOf(update().downloadUrl), urls)
+        assertEquals(listOf(update().downloadUrl, gitcodeUrl(update().downloadUrl)), urls)
         assertFalse(UpdateFiles.verify(file, update()))
         assertFalse(File(file.path + ".part").exists())
     }
 
-    @Test fun githubRouteUsesOnlyGitHubForMetadataAndApk() = withFile { file ->
+    @Test fun metadataAndApkStayOnGitHubWhenItSucceeds() = withFile { file ->
         val urls = mutableListOf<String>()
         repository { url ->
             urls += url
@@ -105,13 +122,17 @@ class AppUpdatesTest {
         assertEquals(listOf(metadataUrl, update().downloadUrl), urls)
     }
 
-    @Test fun failedRouteDoesNotStartFallback() {
+    @Test fun downloadFallsBackToGitCodeWhenGitHubFails() = withFile { file ->
         val urls = mutableListOf<String>()
-        repository(route = { AppUpdateRoute.GITHUB }) { url ->
+        repository { url ->
             urls += url
-            throw IOException("timeout")
-        }.use { assertThrows(IOException::class.java) { it.latest() } }
-        assertEquals(listOf(metadataUrl), urls)
+            if (url.startsWith("https://github.com/")) throw IOException("timeout")
+            bytes
+        }.use { source ->
+            source.download(update(), file) {}
+            assertTrue(UpdateFiles.verify(file, update()))
+        }
+        assertEquals(listOf(update().downloadUrl, gitcodeUrl(update().downloadUrl)), urls)
     }
 
     @Test fun cancellationDoesNotStartFallback() {
@@ -141,6 +162,7 @@ class AppUpdatesTest {
             assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(o.toString()) }
         }
         assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(json().put("tag", "../../other").toString()) }
+        assertEquals(listOf(metadataUrl, gitcodeMetadataUrl), UpdateDownloadSources.urls(metadataUrl, AppUpdateRoute.GITHUB))
     }
     @Test fun rejectOtherPackageAndInvalidSchema() {
         assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(json().put("packageName", "other.app").toString()) }

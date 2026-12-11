@@ -1,0 +1,54 @@
+# GitHub → GitCode 自动镜像：代码/标签与 Release 安装包零维护同步，GitCode 仅作国内下载地址。
+name: GitCode mirror
+on:
+  push:
+    branches: [main]
+    tags: ['kotlin-v*']
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '回填指定 Release 的安装包（留空则只同步代码与标签）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# 同步必须完整、可重跑；推送与 Release 事件并发时排队执行。
+concurrency:
+  group: gitcode-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'zhengdianqian/hongguoTV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 同步代码与标签到 GitCode
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_OWNER: ${{ secrets.GITCODE_OWNER }}
+        run: |
+          set -euo pipefail
+          test -n "$GITCODE_TOKEN" || { echo '::error::缺少 Secret GITCODE_TOKEN'; exit 1; }
+          test -n "$GITCODE_OWNER" || { echo '::error::缺少 Secret GITCODE_OWNER'; exit 1; }
+          python3 scripts/gitcode_mirror.py ensure-repo
+          python3 scripts/gitcode_mirror.py push-mirror
+      - name: 同步 Release 安装包到 GitCode
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GITCODE_OWNER: ${{ secrets.GITCODE_OWNER }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASE_TAG" ]; then
+            python3 scripts/gitcode_mirror.py mirror-release --tag "$RELEASE_TAG"
+          fi

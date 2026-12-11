@@ -5037,8 +5037,6 @@ class MainActivity : Activity() {
         seasons = item(primary, "选季", "seasons") { showSeasonPicker(seasons) }
         lateinit var speed: TextView
         speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
-        lateinit var qualityButton: TextView
-        qualityButton = item(primary, "清晰度 ${library.maxQuality}P", "quality") { showQualityPicker(qualityButton, true) }
         lateinit var danmaku: TextView
         danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
         lateinit var comments: TextView

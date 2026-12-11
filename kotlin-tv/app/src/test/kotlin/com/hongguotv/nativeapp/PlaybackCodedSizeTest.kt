@@ -87,32 +87,27 @@ class PlaybackCodedSizeTest {
         assertEquals(listOf("/high", "/low"), requests)
     }
 
-    @Test fun disabledFallbackDoesNotSkipTo540AfterRejectingThe1080Header() = qualityFixture { http, repo, requests ->
-        assertThrows(NoPlayableQualityException::class.java) {
-            openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache(),
-                allowQualityFallback = false) { it?.width == 540 }
-        }
-        assertEquals(listOf("/high"), requests)
+    @Test fun lockedQualityFallsBackTo540AfterRejectingThe1080Header() = qualityFixture { http, repo, requests ->
+        checkNotNull(openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache(),
+            allowQualityFallback = false) { it?.width == 540 }).use { assertEquals(540, it.rendition?.quality) }
+        assertEquals(listOf("/high", "/low"), requests)
         checkNotNull(openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache()) {
             it?.width == 540
         }).use { assertEquals(540, it.rendition?.quality) }
-        assertEquals(listOf("/high", "/high", "/low"), requests)
+        assertEquals(listOf("/high", "/low", "/high", "/low"), requests)
     }
 
-    @Test fun disabledFallbackDoesNotChooseLowerTierBeforeCapabilityFiltering() = qualityFixture { http, repo, requests ->
-        assertThrows(NoPlayableQualityException::class.java) {
-            openStream(http, repo, "101", 1080, { it.quality == 540 }, PlaybackSourceCache(),
-                allowQualityFallback = false) { true }
-        }
-        assertTrue(requests.isEmpty())
+    @Test fun capabilityFilteredHighTierFallsBackToTheSupportedTier() = qualityFixture { http, repo, requests ->
+        checkNotNull(openStream(http, repo, "101", 1080, { it.quality == 540 }, PlaybackSourceCache(),
+            allowQualityFallback = false) { true }).use { assertEquals(540, it.rendition?.quality) }
+        // 1080 档被能力过滤排除后直接尝试 540 档；补档请求可以先行，但绝不会去请求 /high。
+        assertFalse(requests.contains("/high"))
     }
 
-    @Test fun disabledFallbackStillHonorsTheExplicitMaximumCodedSize() = qualityFixture(2160) { http, repo, requests ->
-        assertThrows(NoPlayableQualityException::class.java) {
-            openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache(),
-                allowQualityFallback = false) { true }
-        }
-        assertEquals(listOf("/high"), requests)
+    @Test fun lockedQualityFallsBackBelowTheExplicitMaximumCodedSize() = qualityFixture(2160) { http, repo, requests ->
+        checkNotNull(openStream(http, repo, "101", 1080, { true }, PlaybackSourceCache(),
+            allowQualityFallback = false) { true }).use { assertEquals(540, it.rendition?.quality) }
+        assertEquals(listOf("/high", "/low"), requests)
     }
 
     @Test fun previouslyDowngradedCachedSourceCannotOverrideManualQuality() {

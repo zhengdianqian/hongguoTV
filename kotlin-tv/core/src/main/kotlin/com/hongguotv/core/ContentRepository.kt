@@ -1114,7 +1114,8 @@ constructor(
                 RequestScope.ensureActive()
                 if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
                 identity.recordPlayableModel()
-                if (preferredQuality == null || speculative) built
+                // 预取同样补首选清晰度：单集接口常只给 720P，跳过补档会让自动下一集永远停在 720P。
+                if (preferredQuality == null) built
                 else addPreferredQuality(built, id, identity, pinnedHost, preferredQuality, acceptable)
             } catch (failure: IOException) {
                 RequestScope.ensureActive()
