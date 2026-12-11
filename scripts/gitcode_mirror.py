@@ -4,7 +4,7 @@
 
 GitCode 仓库仅作为国内下载镜像，内容永远以 GitHub 为准，同步全部自动化：
 - ensure-repo：GitCode 仓库不存在时自动创建公开仓库；
-- push-mirror：git push --mirror，让 GitCode 端分支/标签与 GitHub 完全一致；
+- push-mirror：镜像式推送，让 GitCode 端分支/标签与 GitHub 完全一致；
 - mirror-release：把指定 GitHub Release 的标题、说明与附件同步到 GitCode（按附件名幂等）。
 
 凭据：环境变量 GITCODE_OWNER（GitCode 用户名）与 GITCODE_TOKEN（GitCode 访问令牌）。
@@ -84,10 +84,19 @@ def ensure_repo():
 def push_mirror():
     owner, token = credentials()
     remote = f'https://oauth2:{token}@gitcode.com/{owner}/{REPO_NAME}.git'
-    # --mirror：分支与标签与 GitHub 完全一致，GitCode 端多余的引用会被删除。
-    result = subprocess.run(['git', 'push', '--mirror', remote], cwd=ROOT)
+    # CI 在 tag 触发时是游离 HEAD 检出（没有本地分支），git push --mirror 会试图删除
+    # GitCode 端分支而被默认分支保护拒绝。先把 GitHub 分支/标签取到专用命名空间，
+    # 再镜像式推送：--force 跟随 GitHub 历史，--prune 删除 GitCode 端已不存在的分支与标签。
+    namespace = 'refs/hongguotv-mirror'
+    for kind in ('heads', 'tags'):
+        result = subprocess.run(['git', 'fetch', 'origin', f'+refs/{kind}/*:{namespace}/{kind}/*'], cwd=ROOT)
+        if result.returncode != 0:
+            fail(f'git fetch {kind} 失败')
+    result = subprocess.run(['git', 'push', '--force', '--prune', remote,
+                             f'+{namespace}/heads/*:refs/heads/*',
+                             f'+{namespace}/tags/*:refs/tags/*'], cwd=ROOT)
     if result.returncode != 0:
-        fail('git push --mirror 失败')
+        fail('git push 镜像失败')
     print('代码与标签已镜像到 GitCode')
 
 
@@ -168,7 +177,7 @@ def main():
     parser = argparse.ArgumentParser(description='GitHub → GitCode 自动镜像工具')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('ensure-repo', help='GitCode 仓库不存在时自动创建公开仓库')
-    sub.add_parser('push-mirror', help='git push --mirror 同步代码与标签')
+    sub.add_parser('push-mirror', help='镜像式推送同步代码与标签')
     release = sub.add_parser('mirror-release', help='同步指定 GitHub Release 的标题、说明与附件')
     release.add_argument('--tag', required=True, help='GitHub Release 标签，例如 kotlin-v1.2.0')
     args = parser.parse_args()
