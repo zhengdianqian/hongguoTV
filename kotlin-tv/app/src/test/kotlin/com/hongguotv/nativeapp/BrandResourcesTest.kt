@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21, 26, 33], qualifiers = "mdpi")
 class BrandResourcesTest {
-    @Test fun manifestIconKeepsFullBleedTvBodyOnCleanNearWhiteBackground() {
+    @Test fun manifestIconKeepsTransparentBackgroundAroundTvBody() {
         val app = RuntimeEnvironment.getApplication()
         val info = app.packageManager.getApplicationInfo(app.packageName, 0)
         val icon = app.resources.getDrawable(info.icon, app.theme)
@@ -38,16 +38,18 @@ class BrandResourcesTest {
         for (resId in listOf(info.icon, R.drawable.app_icon)) {
             val (w, h, rgba) = decodeRgbaPng(app.resources.openRawResource(resId).use { it.readBytes() })
             fun pixel(x: Int, y: Int): IntArray = IntArray(4) { rgba[(y * w + x) * 4 + it].toInt() and 0xFF }
-            // 图标由用户提供的去水印原图纯等比缩放生成：满幅近白底、中心为不透明电视主体。
+            // 图标取自用户提供的去水印原图，仅做背景透明化与等比缩放：四角必须全透明，
+            // 主体保持不透明，这样应用内深色背景上不会再出现白色方块。
             for ((x, y) in listOf(0 to 0, w - 1 to 0, 0 to h - 1, w - 1 to h - 1)) {
                 val corner = pixel(x, y)
-                assertTrue(
-                    "Expected opaque near-white background at ($x,$y), got ${corner.joinToString(",")}",
-                    corner[3] == 255 && corner[0] >= 235 && corner[1] >= 235 && corner[2] >= 235,
-                )
+                assertEquals("Expected fully transparent corner at ($x,$y), got ${corner.joinToString(",")}", 0, corner[3])
             }
             val center = pixel(w / 2, h / 2)
             assertTrue("Expected opaque TV body at center, got ${center.joinToString(",")}", center[3] >= 240)
+            // 原图果梗触及画布上沿，故按“上沿中段之外必须透明”校验外轮廓，避免整幅图铺满画布。
+            assertEquals("Expected transparent background at bottom center edge", 0, pixel(w / 2, h - 1)[3])
+            assertEquals("Expected transparent background at left center edge", 0, pixel(0, h / 2)[3])
+            assertEquals("Expected transparent background at right center edge", 0, pixel(w - 1, h / 2)[3])
         }
     }
 
