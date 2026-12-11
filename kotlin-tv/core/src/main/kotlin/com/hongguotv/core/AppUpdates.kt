@@ -91,10 +91,16 @@ internal object UpdateDownloadSources {
     const val GITCODE_REPOSITORY = "gcw_SJfJuNGT/hongguoTV"
 
     /** GitHub 直连优先，失败时自动回退 GitCode 镜像（国内可达）；两源同名同内容，按顺序尝试、首个成功即停。 */
-    fun urls(origin: String, selection: AppUpdateRoute): List<String> =
-        listOf(origin, origin.replaceFirst("https://github.com/${AppUpdate.REPOSITORY}/", "https://gitcode.com/$GITCODE_REPOSITORY/"))
+    fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(
+        origin,
+        origin.replaceFirst("https://github.com/${AppUpdate.REPOSITORY}/", "https://gitcode.com/$GITCODE_REPOSITORY/")
+            // GitCode 的最新版附件别名是 releases/download/latest/…（GitHub 是 releases/latest/download/…）。
+            .replaceFirst("/releases/latest/download/", "/releases/download/latest/"),
+    )
 
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "gitcode.com")
+    // file-cdn.gitcode.com：GitCode 附件下载 302 到的 CDN 主机（带时效签名），必须在白名单内。
+    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+        "gitcode.com", "file-cdn.gitcode.com")
 }
 
 class AppUpdateRepository internal constructor(

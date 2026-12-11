@@ -16,10 +16,9 @@ import java.security.MessageDigest
 class AppUpdatesTest {
     private val bytes = "signed-apk-test-bytes".toByteArray()
     private val metadataUrl = "${AppUpdate.RELEASES}/latest/download/update.json"
-    private val gitcodeMetadataUrl = metadataUrl.replaceFirst(
-        "https://github.com/${AppUpdate.REPOSITORY}/",
-        "https://gitcode.com/${UpdateDownloadSources.GITCODE_REPOSITORY}/",
-    )
+    // GitCode 不支持 GitHub 的 releases/latest/download/ 别名，回退地址固定为 releases/download/latest/ 形态。
+    private val gitcodeMetadataUrl =
+        "https://gitcode.com/${UpdateDownloadSources.GITCODE_REPOSITORY}/releases/download/latest/update.json"
     private fun gitcodeUrl(url: String) = url.replaceFirst(
         "https://github.com/${AppUpdate.REPOSITORY}/",
         "https://gitcode.com/${UpdateDownloadSources.GITCODE_REPOSITORY}/",
