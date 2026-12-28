@@ -1,0 +1,18 @@
+{
+  "revision": 1,
+  "updatedAt": "2026-11-23",
+  "magic": "2d4b4fca49750d433fb5ae2c226dcc56",
+  "license": "646637794",
+  "signKey": "b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d",
+  "tabPath": "/reading/bookapi/video_tab/multi_video_model/v1/",
+  "tabHosts": [
+    "api5-normal-sinfonlineb.fqnovel.com",
+    "api5-normal-hl.fqnovel.com"
+  ],
+  "tabUserAgent": "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)",
+  "modelPath": "/novel/player/multi_video_model/player/v1",
+  "modelHost": "api5-normal-sinfonlinea.fqnovel.com",
+  "modelUserAgent": "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)",
+  "versionCode": "74332",
+  "versionName": "7.4.3.32"
+}

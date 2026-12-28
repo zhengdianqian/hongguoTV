@@ -11,7 +11,7 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
     init {
         id = generateViewId()
         isFocusable = true
-        isFocusableInTouchMode = true
+        isFocusableInTouchMode = false
         isClickable = true
         setOnFocusChangeListener { _, _ -> paintFocus() }
         paintFocus()
@@ -41,6 +41,8 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
         val kind = when (action) {
             "transport-play" -> if (text.toString() == "暂停") 11 else 10
             "episodes" -> 1
+            // 层叠柱状图表示「多季」，不再落到默认的齿轮（那是设置图标）。
+            "seasons" -> 2
             "danmaku" -> 13
             "comments" -> 14
             else -> 4

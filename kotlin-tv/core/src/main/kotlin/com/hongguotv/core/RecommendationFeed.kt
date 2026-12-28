@@ -492,6 +492,36 @@ class RecommendationFeed(
             return count
         }
 
+        /** 提取推荐卡片自带的题材/标签，使本地兴趣画像能按题材而非单关键词匹配推送内容。 */
+        internal fun tagsOf(row: JSONObject): String {
+            val names = linkedSetOf<String>()
+            fun collect(value: Any?) {
+                when (value) {
+                    is JSONArray ->
+                        for (i in 0 until value.length()) {
+                            val item = value.opt(i)
+                            if (item is JSONObject) {
+                                val name = item.optString("name").ifBlank { item.optString("tag_name") }
+                                if (name.isNotBlank()) names += name
+                            } else if (item is String && item.isNotBlank()) {
+                                names += item
+                            }
+                        }
+                    is String -> {
+                        val text = value.trim()
+                        if (text.startsWith("[")) {
+                            runCatching { collect(JSONArray(text)) }
+                        } else {
+                            text.split(Regex("[、,，/|·\\s]+")).forEach { if (it.isNotBlank()) names += it }
+                        }
+                    }
+                }
+            }
+            listOf("category_schema", "tags", "category_list", "series_tags", "category_name")
+                .forEach { key -> collect(row.opt(key)) }
+            return names.map(String::trim).filter { it.isNotEmpty() }.take(8).joinToString(" · ")
+        }
+
         internal fun parse(result: JSONObject): Pair<CatalogPage, String> {
             if (result.optInt("code", -1) != 0)
                 throw IOException("推荐暂不可用（错误码 ${result.optInt("code",-1)}），请稍后刷新")
@@ -529,6 +559,7 @@ class RecommendationFeed(
                                     .takeIf { it > 0 }
                                     ?.let { "共 $it 集" }
                                     .orEmpty(),
+                                tagsOf(row),
                             )
                     }
                     .distinctBy { it.id }

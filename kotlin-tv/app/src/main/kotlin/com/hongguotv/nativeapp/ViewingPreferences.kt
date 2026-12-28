@@ -14,13 +14,15 @@ internal data class ViewingPreferences(
     val startupPage: Int = 0,
     val homeAutoplay: Boolean = true,
     val clockMode: Int = 1,
-    val seasonAutoplay: Boolean = false,
+    val seasonAutoplay: Boolean = true,
     val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.AUTOMATIC,
     val autoQualityDowngrade: Boolean = true,
     val portraitPlayback: Boolean = false,
     val playbackRoute: PlaybackRouteTag = PlaybackRouteTag.AUTO,
-    val seriesAutoplay: Boolean = false,
+    val seriesAutoplay: Boolean = true,
     val showNetworkSpeed: Boolean = false,
+    /** 固定国内 DNS（223.5.5.5 / 223.6.6.6）解析本应用的接口域名，失败自动回退系统解析。 */
+    val pinnedDns: Boolean = true,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -35,13 +37,14 @@ internal data class ViewingPreferences(
             return ViewingPreferences(
                 number("startupTab", 0..8, if (values["startupPage"] == 1) 4 else 0),
                 values["homeAutoplay"] as? Boolean ?: true, number("clockMode", 0..2, 1),
-                values["seasonAutoplay"] as? Boolean ?: false,
+                values["seasonAutoplay"] as? Boolean ?: true,
                 decoderMode ?: oldDecoderMode,
                 values["autoQualityDowngrade"] as? Boolean ?: true,
                 values["portraitPlayback"] as? Boolean ?: false,
                 route,
-                values["seriesAutoplay"] as? Boolean ?: false,
+                values["seriesAutoplay"] as? Boolean ?: true,
                 values["showNetworkSpeed"] as? Boolean ?: false,
+                values["pinnedDns"] as? Boolean ?: true,
             )
         }
     }

@@ -203,6 +203,7 @@ class PlaybackQueueTest {
         }.build()
         set(activity, "workJob", job)
         set(activity, "repository", ContentRepository(http))
+        library.seriesAutoplay = false
         fake.bufferedPosition = 15_000
         invoke(activity, "maybePrepareSeries")
         assertNull(get(activity, "nextSeriesScope"))
@@ -258,9 +259,7 @@ class PlaybackQueueTest {
             assertEquals(android.view.View.VISIBLE, clock.visibility)
             assertEquals(1, controls.childCount)
             assertEquals(7, (controls.getChildAt(0) as LinearLayout).childCount)
-            val quality = controls.findViewWithTag<View>("quality")
-            assertEquals(quality.id, controls.findViewWithTag<View>("speed").nextFocusRightId)
-            assertEquals(controls.findViewWithTag<View>("danmaku").id, quality.nextFocusRightId)
+            assertEquals(controls.findViewWithTag<View>("danmaku").id, controls.findViewWithTag<View>("speed").nextFocusRightId)
             assertEquals(before, fake.player.playWhenReady)
             invoke(activity, "hidePlaybackOverlay")
             assertEquals(android.view.View.GONE, clock.visibility)
@@ -609,7 +608,7 @@ class PlaybackQueueTest {
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
         assertEquals(
-            listOf("播放", "选集", "倍速 1×", "清晰度 ${library.maxQuality}P", "弹幕设置", "本集评论", "更多设置"),
+            listOf("播放", "选集", "选季", "倍速 1×", "弹幕设置", "本集评论", "更多设置"),
             (0 until primary.childCount).map { (primary.getChildAt(it) as TextView).text.toString() },
         )
         assertTrue(primary.getChildAt(0).hasFocus())
@@ -620,24 +619,15 @@ class PlaybackQueueTest {
 
     @Test
     @Config(qualifiers = "w360dp-h640dp-port-mdpi")
-    fun portraitQualityShortcutOpensThePickerWithoutPausing() = fixture { activity, fake, library, _ ->
+    fun portraitRowsExposeNoQualityShortcut() = fixture { activity, fake, library, _ ->
         invoke(activity, "showPanel", true)
         val controls = get(activity, "controls") as LinearLayout
         val primary = controls.getChildAt(0) as LinearLayout
         val secondary = controls.getChildAt(1) as LinearLayout
         assertEquals(4, primary.childCount)
         assertEquals(3, secondary.childCount)
-        val quality = primary.findViewWithTag<TextView>("quality")
-        assertEquals("清晰度 ${library.maxQuality}P", quality.contentDescription)
-        assertFalse(quality.isFocusableInTouchMode)
-        assertTrue(quality.performClick())
-        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
-        val selected = dialog.window!!.decorView.findViewWithTag<View>(
-            "choice-${PlaybackQuality.options.indexOf(library.maxQuality)}",
-        )
-        assertEquals("${library.maxQuality}P，当前已选", selected.contentDescription)
-        assertTrue(fake.playing)
-        dialog.dismiss()
+        // 播放页不再提供清晰度快捷入口，画质统一在设置里选择。
+        assertNull(controls.findViewWithTag<View>("quality"))
     }
 
     @Test
@@ -671,13 +661,14 @@ class PlaybackQueueTest {
     }
 
     @Test
-    fun inlineEpisodesBackOnlyCollapsesAndPlayResumesWithoutDoubleToggle() = fixture { activity, fake, _, _ ->
+    fun inlineEpisodesDoNotInterruptPlaybackAndPlayButtonStillStops() = fixture { activity, fake, _, _ ->
         press(activity, KeyEvent.KEYCODE_MENU)
         val controls = get(activity, "controls") as LinearLayout
         val menu = controls.getChildAt(0) as LinearLayout
         val episodes = menu.getChildAt(1)
         episodes.performClick()
-        assertFalse(fake.playing)
+        // 打开选集不再打断正在播放的画面。
+        assertTrue(fake.playing)
         assertEquals(2, controls.childCount)
         assertEquals(false, invoke(activity, "playerModalOpen"))
         press(activity, KeyEvent.KEYCODE_BACK)
@@ -686,11 +677,11 @@ class PlaybackQueueTest {
         assertEquals(1, controls.childCount)
         assertTrue(fake.playing)
         episodes.performClick()
-        assertFalse(fake.playing)
-        menu.getChildAt(0).performClick()
         assertTrue(fake.playing)
-        assertNull(get(activity, "episodePanel"))
-        assertEquals(false, get(activity, "panel"))
+        press(activity, KeyEvent.KEYCODE_BACK)
+        // 退出选集后播放按钮仍能正常暂停，不会因为不再恢复而失效。
+        menu.getChildAt(0).performClick()
+        assertFalse(fake.playing)
     }
 
     @Test

@@ -65,4 +65,13 @@ class ProducersTest {
         assertEquals(Producer("456", "制作方甲"), repo.producer("123"))
         assertEquals(2, requests)
     }
+
+    @Test fun emptyProducerResponseCanBeRetried() {
+        var requests = 0
+        // 空响应会自动换线：前三次对应三条线路都为空，才按可重试的空内容错误上抛。
+        val repo = repository { if (++requests <= 3) "" else metadata() }
+        assertThrows(EmptyProducerResponseException::class.java) { repo.producer("123") }
+        assertEquals(Producer("456", "制作方甲"), repo.producer("123"))
+        assertEquals(4, requests)
+    }
 }

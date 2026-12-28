@@ -7,8 +7,10 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,6 +49,11 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
 
     @Volatile private lateinit var prepared: MediaCrypto.Prepared
     @Volatile private var prefix = byteArrayOf()
+    /** 连续传输失败重连次数；任意一次读取成功后清零，防止长期播放被累计上限误伤。 */
+    private var consecutiveReconnects = 0
+    private companion object {
+        const val MAX_CONSECUTIVE_RECONNECTS = 3
+    }
 
     private class RangeHttpFailure(code: Int, val retryable: Boolean) :
         IOException("视频服务器不支持分段读取（HTTP $code）")
@@ -137,7 +144,7 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
     private fun <T> tryBackup(failedUrl: String, failure: IOException, open: (String) -> T): T {
         val retryable = when (failure) {
             is RangeHttpFailure -> failure.retryable
-            is SocketTimeoutException -> true
+            is SocketTimeoutException, is SocketException, is SSLException -> true
             is InterruptedIOException -> failure.message == "timeout" || failure.message == "deadline reached"
             else -> false
         }
@@ -145,14 +152,32 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
         return synchronized(this) {
             RequestScope.ensureActive()
             if (closed) throw failure
+            if (consecutiveReconnects >= MAX_CONSECUTIVE_RECONNECTS) throw failure
             val current = info
-            if (current.url != failedUrl) return@synchronized open(current.url)
-            val backup = current.backupUrl?.takeUnless { it == current.url } ?: throw failure
+            if (current.url != failedUrl) return@synchronized open(current.url).also {
+                consecutiveReconnects = 0
+            }
+            val backup = current.backupUrl?.takeUnless { it == current.url }
+            if (backup == null) {
+                // 无备用 CDN 时对同一资源按断点重连一次，吸收播放中途的连接重置/EOF。
+                // 不重读索引，也不改变解密上下文；连续失败仍受上限约束。
+                consecutiveReconnects++
+                try {
+                    return@synchronized open(failedUrl).also { consecutiveReconnects = 0 }
+                } catch (error: IOException) {
+                    if (error !== failure) error.addSuppressed(failure)
+                    throw error
+                }
+            }
             // Consume the one backup attempt even if verification or the new range fails.
+            consecutiveReconnects++
             info = current.copy(backupUrl = null)
             try {
                 if (::prepared.isInitialized) verifyBackupIndex(backup)
-                open(backup).also { info = info.copy(url = backup) }
+                open(backup).also {
+                    info = info.copy(url = backup)
+                    consecutiveReconnects = 0
+                }
             } catch (error: IOException) {
                 if (error !== failure) error.addSuppressed(failure)
                 throw error

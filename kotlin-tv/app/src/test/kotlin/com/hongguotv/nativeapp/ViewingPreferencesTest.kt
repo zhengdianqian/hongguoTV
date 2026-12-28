@@ -17,10 +17,17 @@ class ViewingPreferencesTest {
         assertEquals(VideoDecoderMode.SOFTWARE_ONLY, ViewingPreferences.decode(invalid).videoDecoderMode)
     }
 
-    @Test fun crossSeasonAutoplayIsOptInAndPersistsDecodedChoice() {
-        assertFalse(ViewingPreferences.decode(emptyMap<String, Any>()).seasonAutoplay)
+    @Test fun continuousPlaybackSwitchesDefaultOnButPreservesAnExplicitOffChoice() {
+        val defaults = ViewingPreferences.decode(emptyMap<String, Any>())
+        assertTrue(defaults.seasonAutoplay)
+        assertTrue(defaults.seriesAutoplay)
         assertTrue(ViewingPreferences.decode(mapOf("seasonAutoplay" to true)).seasonAutoplay)
-        assertFalse(ViewingPreferences.decode(mapOf("seasonAutoplay" to "true")).seasonAutoplay)
+        assertTrue(ViewingPreferences.decode(mapOf("seriesAutoplay" to true)).seriesAutoplay)
+        assertFalse(ViewingPreferences.decode(mapOf("seasonAutoplay" to false)).seasonAutoplay)
+        assertFalse(ViewingPreferences.decode(mapOf("seriesAutoplay" to false)).seriesAutoplay)
+        // 非布尔脏值回退到默认开启，而不是被字符串 "true" 误判成显式选择。
+        assertTrue(ViewingPreferences.decode(mapOf("seasonAutoplay" to "true")).seasonAutoplay)
+        assertTrue(ViewingPreferences.decode(mapOf("seriesAutoplay" to "true")).seriesAutoplay)
     }
 
     @Test fun portraitPlaybackIsOptInAndRequiresABooleanChoice() {

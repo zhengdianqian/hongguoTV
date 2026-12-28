@@ -262,16 +262,15 @@ internal fun openStream(
     metadataAhead: List<String> = emptyList(),
     speculative: Boolean = false,
     allowQualityFallback: Boolean = true,
+    seriesId: String? = null,
+    upstreamFallback: Boolean = false,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
     fun prepare(ladder: StreamLadder): OpenedStream? {
         var rejectedTrack: VideoTracks.Track? = null
-        // Choose the source tier BEFORE device filtering. A rejected high tier must not silently
-        // become a lower tier when the user disabled automatic quality changes.
-        val highest = ladder.renditions.filter { it.quality <= maxQuality }.maxOfOrNull { it.quality }
-        for (rendition in ladder.playbackOrder(maxQuality) {
-            (allowQualityFallback || it.quality == highest) && supportsRendition(it)
-        }) {
+        // 所选清晰度优先（playbackOrder 自高到低）：目标档没有可播片源（缺失、解码不支持或头部
+        // 校验不通过）时逐级下降；有可播的目标档时绝不会降档，锁定清晰度也不再整集报错。
+        for (rendition in ladder.playbackOrder(maxQuality) { supportsRendition(it) }) {
             val video = RemoteVideo(http, rendition.toStreamInfo())
             try {
                 video.prepare(initialBytes)
@@ -301,22 +300,30 @@ internal fun openStream(
 
     var validation: RecentSourceValidation? = null
     val prepareDeadline = RequestScope.deadlineAtMost(Long.MAX_VALUE)
-    val ladder = try {
-        repository.streamLadderWithCompatibility(id, metadataAhead, speculative,
-            acceptable = { it.quality <= maxQuality && supportsRendition(it) }) {
-            val cached = recentSources.find(id, maxQuality, allowQualityFallback)
-            // Session recovery can invoke this callback twice; share and close one validation job.
-            if (cached != null && validation == null) {
-                val deadline = minOf(prepareDeadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(2))
-                try {
-                    validation = RecentSourceValidation(id, cached, deadline, http.dispatcher.executorService) {
-                        prepare(StreamLadder(listOf(cached)))
-                    }
-                } catch (_: RejectedExecutionException) {
-                    // The playback transport may already be closing.
+    val onPrimaryEmpty: () -> Unit = {
+        val cached = recentSources.find(id, maxQuality, allowQualityFallback)
+        // Session recovery can invoke this callback twice; share and close one validation job.
+        if (cached != null && validation == null) {
+            val deadline = minOf(prepareDeadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(2))
+            try {
+                validation = RecentSourceValidation(id, cached, deadline, http.dispatcher.executorService) {
+                    prepare(StreamLadder(listOf(cached)))
                 }
+            } catch (_: RejectedExecutionException) {
+                // The playback transport may already be closing.
             }
         }
+    }
+    val acceptableLadder: (Rendition) -> Boolean = { it.quality <= maxQuality && supportsRendition(it) }
+    val preferred = maxQuality.takeIf { it >= 1080 }
+    val ladder = try {
+        if (upstreamFallback && !speculative) repository.streamLadderWithUpstreamSources(
+            id, seriesId, metadataAhead, speculative,
+            acceptable = acceptableLadder, preferredQuality = preferred, onPrimaryEmpty = onPrimaryEmpty,
+        ) else repository.streamLadderWithCompatibility(
+            id, metadataAhead, speculative,
+            acceptable = acceptableLadder, preferredQuality = preferred, onPrimaryEmpty = onPrimaryEmpty,
+        )
     } catch (problem: IOException) {
         RequestScope.ensureActive()
         if (problem is PlaybackSourceException) recentSources.forget(id)

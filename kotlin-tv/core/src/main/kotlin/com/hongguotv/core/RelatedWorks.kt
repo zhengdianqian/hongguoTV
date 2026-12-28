@@ -24,6 +24,23 @@ data class RelatedWork(
 }
 
 /**
+ * 官方同系列分季列表的一项。[label] 只取服务端返回的季标签，缺失时用标题里已有的「第N季」，
+ * 不猜测标题。保持服务端顺序，包含当前季。
+ */
+data class SeriesSeason(
+    val series: Series,
+    val label: String,
+    val upcoming: Boolean,
+    val playable: Boolean,
+    val seasonIndex: Int,
+) {
+    val displayLabel
+        get() = listOf(label, if (playable) "" else "待上线")
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+}
+
+/**
  * Reading plan's related-work cell, verified with public season metadata. Only short-drama types
  * are actionable; novels/audio are intentionally excluded.
  */
@@ -166,5 +183,71 @@ object RelatedWorks {
             }
             .distinctBy { it.series.id }
             .sortedWith(compareBy<RelatedWork> { it.seasonIndex.takeIf { n -> n > 0 } ?: Int.MAX_VALUE })
+    }
+
+    /**
+     * 官方同系列分季（`plan/v` 的 `single_col_same_ip_series`）：服务端直接给出整组季，
+     * 首集 VID 缺失、零集、`disable_play` 或待上线类型都标记为不可播放。
+     */
+    fun parseSeasons(raw: String, currentId: String): List<SeriesSeason> {
+        val root = JSONObject(raw)
+        if (root.optInt("code", -1) != 0) throw IOException("分季接口暂不可用")
+        val cells = root.optJSONArray("data") ?: throw IOException("分季数据格式已变化")
+        return cells
+            .objects()
+            .flatMap { cell -> cell.optJSONArray("video_data")?.objects().orEmpty() }
+            .mapNotNull { row ->
+                val id = row.str("series_id")
+                val title = row.str("title")
+                if (
+                    !id.matches(Regex("[0-9]{1,30}")) ||
+                        title.isBlank() ||
+                        row.optInt("content_type") !in listOf(1004, 1007)
+                )
+                    return@mapNotNull null
+                val pending = row.optInt("content_type") == 1007
+                val episodeCount = row.optInt("episode_cnt")
+                val disabled = row.optBoolean("disable_play")
+                val playable = !pending && !disabled && episodeCount > 0
+                val seasonIndex = row.optInt("season_index").coerceAtLeast(0)
+                val markerSeason = marker(title)?.second
+                val season = seasonIndex.takeIf { it > 0 } ?: markerSeason ?: 0
+                // 季名用「剧名+第N季」：secondary_info_list 是演员/类型，不能当季标签。
+                val label =
+                    when {
+                        markerSeason != null -> title.trim()
+                        season > 0 -> title.trim() + seasonLabel(season)
+                        else -> title.trim()
+                    }
+                SeriesSeason(
+                    Series(
+                        id,
+                        title,
+                        cleanUrl(row.str("cover")),
+                        row.str("video_desc"),
+                        if (playable) "全 $episodeCount 集" else "待上线",
+                    ),
+                    label,
+                    !playable,
+                    playable,
+                    seasonIndex.takeIf { it > 0 } ?: (marker(title)?.second ?: 0),
+                )
+            }
+            .distinctBy { it.series.id }
+    }
+
+    /** 季序号转中文标签，超过 99 时回退阿拉伯数字，避免生成怪名字。 */
+    private fun seasonLabel(index: Int): String {
+        val digits = "一二三四五六七八九"
+        return when {
+            index in 1..10 -> "第${"一二三四五六七八九十"[index - 1]}季"
+            index in 11..19 -> "第十${digits[index - 11]}季"
+            index == 20 -> "第二十季"
+            index in 21..99 && index % 10 != 0 ->
+                "第${digits[index / 10 - 1]}十${digits[index % 10 - 1]}季"
+            index in 21..99 -> "第${digits[index / 10 - 1]}十季"
+            index > 0 -> "第${index}季"
+            else -> ""
+        }
     }
 }

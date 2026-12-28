@@ -90,6 +90,7 @@ internal class PublicFeedBackend(
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
+            .dns(PinnedDns)
             .build(),
     account: AccountCredentials? = null,
     private val startupCache: FeedStartupCache? = null,
@@ -99,6 +100,7 @@ internal class PublicFeedBackend(
     private val decoderMode: (String) -> VideoDecoderMode = { VideoDecoderMode.AUTOMATIC },
     private val qualityRecovery: PlaybackQualityRecovery = PlaybackQualityRecovery(),
     private val autoQualityDowngrade: Boolean = true,
+    private val profile: LocalUserProfile = LocalUserProfile.EMPTY,
 ) : FeedBackend {
     companion object {
         // Reuse idle public TLS connections across homepage visits. Dispatchers remain per backend,
@@ -107,6 +109,7 @@ internal class PublicFeedBackend(
     }
 
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val feedPolicy = PersonalizedFeedPolicy(profile)
     private val repository = ContentRepository(http, playbackSession = playbackSession)
     override fun related(series: Series) = RelatedWorks.ordered(series, repository.related(series.id))
 
@@ -186,13 +189,16 @@ internal class PublicFeedBackend(
         val source = category?.route ?: "recommend"
         synchronized(trialHints) { startupPages.remove(source) }
         startupCache?.clearSource(cacheIdentity, source)
+        feedPolicy.clear()
     }
 
     override fun recommendations(page: Int, cursor: RecommendationCursor) =
         timed("recommendations") {
-            page("recommend", page, cursor) {
-                RecommendationFeed(http, recommendationAccount, cursor, playbackSession = playbackSession).page(page)
-            }
+            personalize(
+                page("recommend", page, cursor) {
+                    RecommendationFeed(http, recommendationAccount, cursor, playbackSession = playbackSession).page(page)
+                }
+            )
         }
 
     override fun categoryRecommendations(
@@ -201,10 +207,15 @@ internal class PublicFeedBackend(
         cursor: RecommendationCursor,
     ) =
         timed("category") {
-            page(category.route, page, cursor) {
-                RecommendationFeed(http, recommendationAccount, cursor, category).page(page)
-            }
+            personalize(
+                page(category.route, page, cursor) {
+                    RecommendationFeed(http, recommendationAccount, cursor, category).page(page)
+                }
+            )
         }
+
+    /** 题材兴趣优先：相关作品上浮，低相关作品进入缓冲供后续页补位，不增删上游总数。 */
+    private fun personalize(page: CatalogPage): CatalogPage = feedPolicy.apply(page)
 
     override fun catalog(category: DramaCategory, page: Int) =
         repository.discover(category, page = page)
@@ -220,7 +231,7 @@ internal class PublicFeedBackend(
         startupCache?.saveCursor(cacheIdentity, category?.route ?: "recommend", cursor.snapshot())
     }
 
-    override fun detail(series: Series) = timed("detail") { repository.detail(series.id) }
+    override fun detail(series: Series) = timed("detail") { repository.detail(series) }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun open(id: String, speculative: Boolean = false): OpenedStream {
@@ -236,6 +247,7 @@ internal class PublicFeedBackend(
             initialBytes = 32 * 1024,
             speculative = speculative,
             allowQualityFallback = autoQualityDowngrade,
+            upstreamFallback = !speculative,
         ) {
             (!autoQualityDowngrade || qualityRecovery.accepts(id, it)) && acceptsPlaybackTrack(it, safety, mode, failureScope, autoQualityDowngrade)
         } ?: throw java.io.IOException("该作品暂时没有可试播的剧集")

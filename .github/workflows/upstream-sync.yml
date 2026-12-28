@@ -1,9 +1,7 @@
 name: Sync upstream and tag next release
 
 on:
-  schedule:
-    # 每天 UTC 20:00（北京时间 04:00）检查上游是否有新提交。
-    - cron: '0 20 * * *'
+  # 仅手动触发：是否合并上游由你决定，不再自动同步。
   workflow_dispatch:
 
 permissions:
@@ -41,7 +39,9 @@ jobs:
             exit 0
           fi
           upstream_sha=$(git rev-parse --short upstream/main)
-          if ! git merge --no-ff --no-edit upstream/main -m "merge: 同步上游 N3urda/hongguoTV@${upstream_sha}"; then
+          # 冲突行取本仓库版本（-X ours）：保证本地特性不被上游改写、不阻塞自动编译；
+          # 非冲突改动仍正常合入，上游修复照样能进来。结构性冲突（如一方删文件）仍会中止。
+          if ! git merge --no-ff --no-edit -X ours upstream/main -m "merge: 同步上游 N3urda/hongguoTV@${upstream_sha}"; then
             git merge --abort || true
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "conflict=true" >> "$GITHUB_OUTPUT"
@@ -50,15 +50,51 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "conflict=false" >> "$GITHUB_OUTPUT"
 
+      - name: Set up JDK for verification
+        if: steps.merge.outputs.changed == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 合并结果必须先通过全部逻辑测试；失败则不推送、不发布，避免把坏代码发出去。
+      - name: Verify merged tree before publishing
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          cd kotlin-tv
+          ./gradlew --no-daemon :core:test :app:test
+          cd ..
+          python3 -m unittest discover -s kotlin-tv/tools -p 'test_*.py'
+
+      - name: Create issue when the merged tree fails verification
+        if: failure() && steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing=$(gh issue list --state open --search '上游合并未通过验证 in:title' --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            gh issue create \
+              --title "上游合并未通过验证：已阻止发布" \
+              --body "上游合并后逻辑测试未通过，本次没有推送也没有发布。请手动检查合并结果（本地特性：固定 DNS、本地画像、官方分季、自动线路轮换与换号预热），修复后关闭本 Issue。"
+          fi
+          echo "::error::Merged tree failed tests — release blocked"
+          exit 1
+
       - name: Create issue when the merge conflicts
         if: steps.merge.outputs.conflict == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh issue create \
-            --title "上游同步冲突：需要手动合并" \
-            --body "自动同步 N3urda/hongguoTV 时发生冲突，已中止本次合并，未推送任何改动。请手动合并后关闭本 Issue。" \
-            || true
+          existing=$(gh issue list --state open --search '上游同步冲突 in:title' --json number --jq '.[0].number // empty')
+          if [ -z "$existing" ]; then
+            gh issue create \
+              --title "上游同步冲突：需要手动合并" \
+              --body "自动同步 N3urda/hongguoTV 时发生冲突，已中止本次合并，未推送任何改动。请手动合并后关闭本 Issue。"
+          fi
+          # 冲突必须让运行显示为失败，避免静默 success 掩盖问题。
+          echo "::error::Upstream merge conflict — manual merge required"
+          exit 1
 
       - name: Bump patch version, tag and push
         id: bump

@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -75,6 +76,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: python3 scripts/release_tv.py publish "$RELEASE_TAG"
+      # 本工作流用 GITHUB_TOKEN 发布 Release，release 事件不会触发其它工作流；
+      # 改用 workflow_dispatch 主动触发 GitCode 镜像同步 Release 安装包。
+      - name: Trigger GitCode mirror for this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh workflow run gitcode-mirror.yml -f tag="$RELEASE_TAG"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

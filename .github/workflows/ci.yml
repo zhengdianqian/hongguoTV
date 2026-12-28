@@ -1,0 +1,44 @@
+name: Verify Kotlin logic tests
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.repository == 'zhengdianqian/hongguoTV'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Run Kotlin unit tests (core + app)
+        run: |
+          cd kotlin-tv
+          ./gradlew --no-daemon :core:test :app:test
+
+      - name: Offline release contracts
+        run: python3 -m unittest discover -s kotlin-tv/tools -p 'test_*.py'
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            kotlin-tv/core/build/reports/tests/
+            kotlin-tv/app/build/reports/tests/
+          if-no-files-found: ignore

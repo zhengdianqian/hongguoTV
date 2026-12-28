@@ -60,7 +60,7 @@ class MainActivity : Activity() {
         }
     }
     private val phoneConsole by lazy {
-        PhoneConsole(this, tvTools, phoneCatalog, ::phoneControl) { keyword, requestedPage, result ->
+        PhoneConsole(this, tvTools, phoneCatalog, ::phoneControl, searchRepository = repository) { keyword, requestedPage, result ->
             saveProgress()
             releasePlayer()
             library.rememberSearch(keyword, ContentType.SHORT)
@@ -440,6 +440,7 @@ class MainActivity : Activity() {
         }
     private var tab = 0
     private var startupApplied = false
+
     private var settingsAccountStatus: TextView? = null
     private var settingsGroup = 0
     private val settingsPositions = IntArray(5)
@@ -635,7 +636,8 @@ class MainActivity : Activity() {
         view.id = View.generateViewId()
         view.isSelected = selected
         view.isFocusable = true
-        view.isFocusableInTouchMode = true
+        // Touch should activate the control immediately; D-pad navigation still takes focus.
+        view.isFocusableInTouchMode = false
         fun paint(focused: Boolean) {
             view.background = TvStyle.card(this, focused, selected)
         }
@@ -674,6 +676,7 @@ class MainActivity : Activity() {
     // 启动入口：创建根容器，初始化账户、更新和媒体控制，再异步读取本机记录。
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+
         TvStyle.load(this)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
@@ -965,6 +968,12 @@ class MainActivity : Activity() {
     }
 
     private fun error(parent: LinearLayout, problem: Throwable, retry: () -> Unit) {
+        if (problem is EpisodeDirectoryUnavailableException) {
+            message(parent, "完整分集暂不可用")
+            parent.addView(text(problem.message.orEmpty(), 13f, muted))
+            addButton(parent, "返回选剧", onClick = ::goBack).requestFocus()
+            return
+        }
         message(parent, "暂时无法加载，请稍后重试。")
         val detail = networkFailureReason(problem)
             ?: problem.message.orEmpty().replace(Regex("https?://\\S+"), "[地址]").take(160)
@@ -1207,6 +1216,12 @@ class MainActivity : Activity() {
                         decoderMode = ::decoderMode,
                         qualityRecovery = qualityRecovery,
                         autoQualityDowngrade = library.autoQualityDowngrade,
+                        // 每次进入推荐页重建后端：画像取当下的搜索/观看/收藏快照，主线程读取无并发问题。
+                        profile = LocalUserProfile.from(
+                            library.searches(),
+                            library.history(),
+                            library.favorites(),
+                        ),
                     ),
                     Media3TrialPlayback(this, library.playbackSpeed, library.frameMode, decoderRecovery) { library.videoDecoderMode },
                     autoPreview = library.homeAutoplay,
@@ -1335,9 +1350,12 @@ class MainActivity : Activity() {
                             val rows = library.history()
                             tvTools.choose(
                                 "选择要管理的本机观看记录",
-                                rows.map { it.series.title },
+                                listOf("批量删除") + rows.map { it.series.title },
                                 historyManage,
-                                { index -> manageHistory(rows[index].series, historyManage) },
+                                { index ->
+                                    if (index == 0) deleteSelectedHistory(rows, historyManage)
+                                    else manageHistory(rows[index - 1].series, historyManage)
+                                },
                                 "清空本机记录",
                             ) {
                                 tvTools.confirm(
@@ -2373,7 +2391,12 @@ class MainActivity : Activity() {
         val layout = row().apply { gravity = Gravity.TOP }
         parent.addView(layout, lp(-1, 0).apply { weight = 1f })
         val sidebar = column()
-        layout.addView(sidebar, lp(dp(170), -1).apply { rightMargin = dp(22) })
+        val sidebarScroll = ScrollView(this).apply {
+            isFocusable = false
+            isVerticalScrollBarEnabled = false
+            addView(sidebar, FrameLayout.LayoutParams(-1, -2))
+        }
+        layout.addView(sidebarScroll, lp(dp(170), -1).apply { rightMargin = dp(22) })
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; isFillViewport = false }
         val content = column().apply {
             setPadding(dp(20), dp(14), dp(20), dp(14))
@@ -2490,6 +2513,8 @@ class MainActivity : Activity() {
                     route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
+                    toggle("固定国内 DNS（223.5.5.5）", library.pinnedDns) { library.pinnedDns = it }
+                    setting("我的兴趣画像  ·  随心看按题材推送") { showProfileKeywords() }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -2503,6 +2528,7 @@ class MainActivity : Activity() {
                             showCatalog()
                         }, selected = TvStyle.themes.indexOf(TvStyle.current))
                     }
+
                     val labels = listOf("首页", "找剧", "排行榜", "收藏", "观看历史", "账户预约", "设置", "搜索", "随心看")
                     lateinit var startup: TextView
                     startup = setting("启动页面  ·  ${labels[library.startupPage]}") {
@@ -2644,6 +2670,17 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun deleteSelectedHistory(rows: List<WatchProgress>, anchor: View?) {
+        tvTools.chooseForDeletion("批量删除本机观看记录", rows.map { it.series.title }, anchor) { selected ->
+            val ids = selected.map { rows[it].series.id }.toSet()
+            tvTools.confirm("删除本机观看记录", "确认删除所选 ${ids.size} 条本机观看记录？", anchor) {
+                library.removeHistory(ids)
+                if (catalogFocus in ids) catalogFocus = ""
+                showCatalog()
+            }
+        }
+    }
+
     // 作品详情入口：衔接来源页面、详情数据与后续观看操作。
     private fun openDetail(
         series: Series,
@@ -2679,7 +2716,7 @@ class MainActivity : Activity() {
         val body = base(series.title)
         message(body, "正在加载剧集…")
         work(
-            { repository.detail(series.id) },
+            { repository.detail(series) },
             { result ->
                 detail = result
                 library.observeFavorite(
@@ -2923,6 +2960,17 @@ class MainActivity : Activity() {
         jump.nextFocusUpId = secondaryActions.last().id
         jump.nextFocusDownId = episodes.firstOrNull()?.id ?: jump.id
         episodes.take(10).forEach { it.nextFocusUpId = groupButtons[group].id }
+        fun showProducer(producer: Producer?) {
+            production = producer
+            producerButton.text = producer?.let { "制作方：${it.name} · 查看作品 ›" } ?: "制作方：暂无资料"
+            producerButton.isEnabled = producer != null
+        }
+        fun producerFailed(problem: Throwable) {
+            producerButton.text = if (problem is EmptyProducerResponseException) {
+                "制作方接口返回空内容 · 重试"
+            } else "制作方资料读取失败 · 重试"
+            producerButton.isEnabled = true
+        }
         lateinit var section: RelatedWorksView
         fun loadRelated(force: Boolean = false) {
             section.loading()
@@ -2934,16 +2982,9 @@ class MainActivity : Activity() {
                 },
                 { (related, credit) ->
                     related.fold({ section.show(RelatedWorks.ordered(data.series, it)) }, { section.failed() })
-                    credit.fold({ producer ->
-                        production = producer
-                        producerButton.text = producer?.let { "制作方：${it.name} · 查看作品 ›" } ?: "制作方：暂无资料"
-                        producerButton.isEnabled = producer != null
-                    }, {
-                        producerButton.text = "制作方资料读取失败 · 重试"
-                        producerButton.isEnabled = true
-                    })
+                    credit.fold(::showProducer, ::producerFailed)
                 },
-                { section.failed(); producerButton.text = "制作方资料读取失败 · 重试"; producerButton.isEnabled = true },
+                { problem -> section.failed(); producerFailed(problem) },
             )
         }
         section =
@@ -2979,7 +3020,11 @@ class MainActivity : Activity() {
                 },
                 { loadRelated(true) },
             )
-        retryProducer = { loadRelated(true) }
+        retryProducer = {
+            producerButton.text = "制作方 · 正在读取…"
+            producerButton.isEnabled = false
+            work({ repository.producer(data.series.id) }, ::showProducer, ::producerFailed)
+        }
         relatedSection = section
         content.addView(section)
         if (cloudAccount.signedIn && cloudAccount.reservationState(false).message == "尚未读取预约记录")
@@ -3279,6 +3324,8 @@ class MainActivity : Activity() {
                             recentPlaybackSources,
                             metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
                             allowQualityFallback = library.autoQualityDowngrade,
+                            seriesId = data.series.id,
+                            upstreamFallback = true,
                         ) {
                             qualityRecovery.accepts(requestedId, it) &&
                                 acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
@@ -4976,7 +5023,8 @@ class MainActivity : Activity() {
                 if (touch) isFocusableInTouchMode = false
                 setOnClickListener { action() }
                 val params = if (compact) lp(0, dp(52)).apply { weight = 1f }
-                    else lp(dp(64), dp(52)).apply { rightMargin = dp(16) }
+                    // 横屏按钮增多后收紧间距，避免最后一个按钮被挤出 640dp 窄屏。
+                    else lp(dp(64), dp(52)).apply { rightMargin = dp(8) }
                 row.addView(this, params)
             }
         val play = item(primary, if (requestedAutoplay) "暂停" else "播放", "transport-play") {
@@ -4987,10 +5035,10 @@ class MainActivity : Activity() {
         }.also { transportPlay = it }
         lateinit var episodes: TextView
         episodes = item(primary, "选集", "episodes") { showEpisodePanel(episodes) }
+        lateinit var seasons: TextView
+        seasons = item(primary, "选季", "seasons") { showSeasonPicker(seasons) }
         lateinit var speed: TextView
         speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
-        lateinit var qualityButton: TextView
-        qualityButton = item(primary, "清晰度 ${library.maxQuality}P", "quality") { showQualityPicker(qualityButton, true) }
         lateinit var danmaku: TextView
         danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
         lateinit var comments: TextView
@@ -5089,7 +5137,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-        }, focusInTouchMode = !touchControls)
+        })
     }
 
     /**
@@ -5218,7 +5266,7 @@ class MainActivity : Activity() {
         val ticket = generation
         val overlayWasVisible = hud.visibility == View.VISIBLE
         requestedAutoplay = player?.playWhenReady ?: requestedAutoplay
-        player?.pause()
+        // 打开选集不打断正在播放的画面；只有真正换集时才由播放器重新准备。
         saveProgress()
         var resumeOnClose = true
         val next =
@@ -5257,6 +5305,66 @@ class MainActivity : Activity() {
         episodePanel = next
         next.show(controls, anchor)
         showHud()
+    }
+
+    /** 设置页展示本机画像：只读当前搜索/观看/收藏，不联网、不改动推荐偏好。 */
+    private fun showProfileKeywords() {
+        val profile =
+            LocalUserProfile.from(library.searches(), library.history(), library.favorites())
+        val interests = profile.interests
+        if (interests.isNotEmpty()) {
+            tvTools.choose("我的兴趣画像 · 随心看优先推送这些题材", interests, null, {})
+            return
+        }
+        val words = profile.keywords()
+        if (words.isEmpty()) {
+            Toast.makeText(this, "还没有足够的搜索和观看记录", Toast.LENGTH_SHORT).show()
+            return
+        }
+        tvTools.choose("我的兴趣关键词 · 观看带题材的剧后按类型推送", words, null, {})
+    }
+
+    /** 官方同系列分季：直接列出全部季，换季前保存进度并释放旧播放器，避免新旧解码器抢资源。 */
+    private fun showSeasonPicker(anchor: View) {
+        val data = detail ?: return
+        val ticket = generation
+        Toast.makeText(this, "正在读取分季…", Toast.LENGTH_SHORT).show()
+        work(
+            { repository.seriesSeasons(data.series.id) },
+            { seasons ->
+                if (generation != ticket || detail?.series?.id != data.series.id) return@work
+                val playable = seasons.filter { it.playable }
+                if (playable.isEmpty()) {
+                    Toast.makeText(this, "暂时没有可播放的季", Toast.LENGTH_SHORT).show()
+                    return@work
+                }
+                // 只有当前这一季可播时不必弹选择框，直接说明。
+                if (playable.size == 1 && playable[0].series.id == data.series.id) {
+                    Toast.makeText(this, "本剧暂无可切换的其他季", Toast.LENGTH_SHORT).show()
+                    return@work
+                }
+                tvTools.choose(
+                    "选择季",
+                    playable.map { it.displayLabel },
+                    anchor,
+                    { choice ->
+                        val target = playable.getOrNull(choice)
+                        if (target != null && target.series.id != data.series.id) {
+                            saveProgress()
+                            releasePlayer()
+                            openDetail(target.series, resume = true)
+                        }
+                    },
+                    compact = true,
+                    selected = playable.indexOfFirst { it.series.id == data.series.id },
+                    covers = playable.map { it.series.cover },
+                    loadCover = ::loadCover,
+                )
+            },
+            {
+                Toast.makeText(this, "分季列表读取失败，请稍后重试", Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 
     private fun hidePanel() {
@@ -5353,7 +5461,7 @@ class MainActivity : Activity() {
             sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return false
         val token = seasonGeneration
         playbackText.text = "正在加载下一季…"
-        work({ repository.detail(next.series.id) }, { result ->
+        work({ repository.detail(next.series) }, { result ->
             if (token == seasonGeneration && foreground && !seasonSuppressed) {
                 detailCloudProgress = null
                 detail = result

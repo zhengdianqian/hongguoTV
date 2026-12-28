@@ -63,7 +63,10 @@ object UpdateFiles {
                 output.fd.sync()
             }
             if (!verify(partial, update)) throw IOException("安装包校验未通过，请重新下载")
-            if (!partial.renameTo(destination)) throw IOException("无法保存安装包")
+            // Windows 的 renameTo 不覆盖已存在文件：先删旧包再改名；Android/Linux 首次改名即成功。
+            if (!partial.renameTo(destination) && !(destination.delete() && partial.renameTo(destination))) {
+                throw IOException("无法保存安装包")
+            }
         } finally { partial.delete() }
     }
 }
@@ -84,9 +87,20 @@ enum class AppUpdateRoute(val label: String) {
 
 /** Public release files only. The updater uses its own client with no account credentials. */
 internal object UpdateDownloadSources {
-    fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(origin)
+    /** GitCode 镜像仓库（国内下载地址），与 GitHub 同名发布文件一一对应。 */
+    const val GITCODE_REPOSITORY = "gcw_SJfJuNGT/hongguoTV"
 
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+    /** GitHub 直连优先，失败时自动回退 GitCode 镜像（国内可达）；两源同名同内容，按顺序尝试、首个成功即停。 */
+    fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(
+        origin,
+        origin.replaceFirst("https://github.com/${AppUpdate.REPOSITORY}/", "https://gitcode.com/$GITCODE_REPOSITORY/")
+            // GitCode 的最新版附件别名是 releases/download/latest/…（GitHub 是 releases/latest/download/…）。
+            .replaceFirst("/releases/latest/download/", "/releases/download/latest/"),
+    )
+
+    // file-cdn.gitcode.com：GitCode 附件下载 302 到的 CDN 主机（带时效签名），必须在白名单内。
+    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+        "gitcode.com", "file-cdn.gitcode.com")
 }
 
 class AppUpdateRepository internal constructor(

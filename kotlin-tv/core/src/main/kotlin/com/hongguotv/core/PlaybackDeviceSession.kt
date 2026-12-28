@@ -249,10 +249,45 @@ class PlaybackDeviceSession(
             }
         if (!validDevice(device)) return false
         RequestScope.ensureActive()
-        cdid = UUID.randomUUID().toString()
-        ready = toProfile(device)
-        persist(ready!!)
+        adopt(device)
         return true
+    }
+
+    private fun adopt(device: DeviceRegister.Registered): Profile {
+        cdid = UUID.randomUUID().toString()
+        val candidate = toProfile(device)
+        ready = candidate
+        persist(candidate)
+        return candidate
+    }
+
+    /**
+     * 确认式身份恢复（对齐 aston314/hongguo-tv 的 miniReelIdentityRecovery）：
+     * 候选设备必须针对触发恢复的同一个视频 ID 实际取源成功，才切换并持久化。
+     * 否则保留原身份、不写盘，避免一次失败轮换把坏身份扩散到整季未看剧集。
+     */
+    @Synchronized
+    internal fun recoverEmptyModelsVerified(
+        http: OkHttpClient,
+        expected: Profile,
+        nowNanos: Long = System.nanoTime(),
+        verify: (Profile) -> Boolean,
+    ): Profile? {
+        RequestScope.ensureActive()
+        ready?.let { if (it !== expected) return it }
+        if (emptyModelRotations.get() >= MAX_EMPTY_MODEL_ROTATIONS) return null
+        if (emptyModelRecoveryAt?.let { nowNanos - it < EMPTY_MODEL_RECOVERY_COOLDOWN_NANOS } == true)
+            return null
+        emptyModelRecoveryAt = nowNanos
+        val device = try { register(http) } catch (_: IOException) { null } ?: return null
+        if (!validDevice(device)) return null
+        RequestScope.ensureActive()
+        val candidate = toProfile(device)
+        val playable = try { verify(candidate) } catch (_: IOException) { false }
+        RequestScope.ensureActive()
+        emptyModelRotations.incrementAndGet()
+        if (!playable) return null
+        return adopt(device)
     }
 
     private fun registerDevice(http: OkHttpClient): DeviceRegister.Registered {
