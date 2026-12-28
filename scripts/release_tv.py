@@ -7,20 +7,23 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import zipfile
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 REPOSITORY = 'zhengdianqian/hongguoTV'
 PACKAGE = 'com.hongguotv.nativeapp'
 CERTIFICATE = '6f56b0ac11219f5a953d723874dc054cb864c56e74299d4f6e9e71370ce0db9c'
 ROOT = Path(__file__).resolve().parents[1]
 NOTES = (
-    '- 修复全新安装后部分设备（尤其是电视直装）播放身份不可用、线路一直显示「待检测」的问题：'
-    '全线路空响应时会自动更换匿名身份重试，无需卸载重装。\n'
-    '- 换号有进程内次数上限与冷却时间，成功播放后额度自动清零，避免频繁注册触发上游限制。\n'
-    '- 冷启动后台静默预热播放身份，首页预取与线路检测无需等待用户点播；长时间观看后身份失效也会自动换号恢复。\n'
-    '- 修复 Releases 说明在 GitHub 页面显示乱码的问题（统一按 UTF-8 生成发布说明）。'
+    '- 同步 aston314/hongguo-tv 片源协议：补齐 video_tab、mobile-v5、single-registered、legacy-batch 四条取源协议族与'
+    ' sinfonlinea/sinfonlineb、api5-normal-lq 等主机，按（剧集系列、编码、清晰度）记忆已验证 provider，主线路失败后自动按序回退。\n'
+    '- 修复播放中途掉网与整季未看集提示「没有网络」：媒体层对连接重置/SSL 中断执行同资源 Range 断点重连与备用 URL 切换；'
+    '身份恢复改为「同一视频 ID 实际取源成功才采纳并落盘」，收紧空响应线路冷却，避免单季抖动污染整部剧与后续未看集。\n'
+    '- 自动连播、跨季自动连播、看完整部后自动接相关剧单下一部三项开关默认开启，仍可在设置中手动关闭。\n'
+    '- 兴趣画像由单一关键词升级为题材偏好（结合搜索、观看与收藏行为），随心看推送按题材亲和度排序并解析推荐卡片标签，'
+    '「我的兴趣画像」同步展示题材偏好；空画像时保持上游排序不变。'
 )
 
 
@@ -59,7 +62,9 @@ def source_version(text, tag):
 def safe_source_paths(paths):
     for name in paths:
         path = Path(name)
-        require(not path.is_absolute() and '..' not in path.parts, 'Unsafe archive path')
+        # Windows 的 Path('/tmp/key').is_absolute() 为 False，需同时按 POSIX 与 Windows 语义判定。
+        absolute = any(p.is_absolute() for p in (path, PurePosixPath(name), PureWindowsPath(name)))
+        require(not absolute and '..' not in path.parts, 'Unsafe archive path')
         require(not any(part in ('build', '.gradle', '.kotlin', '.git', 'node_modules') for part in path.parts), 'Build/cache tracked in source')
         require(not name.endswith(('.jks', '.keystore', '.pem', '.p12', 'keystore.properties', 'local.properties')) and not any(part.startswith('.env') and part != '.env.example' for part in path.parts), 'Local credential material tracked in source')
 
@@ -120,8 +125,21 @@ def release_including_draft(tag, required=True):
     owner, name = REPOSITORY.split('/')
     query = ('query($owner: String!, $name: String!, $tag: String!) {'
              ' repository(owner: $owner, name: $name) { release(tagName: $tag) { databaseId } } }')
-    result = json.loads(run('gh', 'api', 'graphql', '-f', 'query=' + query,
-                            '-f', 'owner=' + owner, '-f', 'name=' + name, '-f', 'tag=' + tag))
+    # GitHub 偶发 502/503/504 网关错误，发布流程不能因此中断：短暂重试后仍失败，
+    # 按“没有草稿”处理；若实际存在同名 Release，随后的创建调用会给出明确冲突错误。
+    for attempt in range(5):
+        try:
+            result = json.loads(run('gh', 'api', 'graphql', '-f', 'query=' + query,
+                                    '-f', 'owner=' + owner, '-f', 'name=' + name, '-f', 'tag=' + tag))
+            break
+        except subprocess.CalledProcessError as error:
+            output = (getattr(error, 'output', '') or '') + str(error)
+            transient = any(code in output for code in ('HTTP 5', 'timeout', 'timed out', 'connection reset'))
+            if not transient or attempt == 4:
+                if transient:
+                    return None
+                raise
+            time.sleep(5 * (attempt + 1))
     found = ((result.get('data') or {}).get('repository') or {}).get('release')
     require(found is not None or not required, 'Release missing from repository')
     return api('releases/' + str(found['databaseId'])) if found else None
@@ -211,8 +229,23 @@ def prepare(tag):
     checks = out / 'SHA256SUMS'
     checks.write_text(''.join(f'{sha256(p)}  {p.name}\n' for p in (*apks, source, manifest)), encoding='utf-8')
     # 显式 UTF-8：Windows/中文区域默认编码会把说明写成 GBK 字节，GitHub Releases 页面显示乱码。
-    (out / 'release-notes.md').write_text(f'''hongguoTV {version}（versionCode {code}），Android 5.0+。\n\n{NOTES}\n\n原发布证书签名，可同签名覆盖安装并保留本机记录。旧 0.9 更新器不识别 API21 元数据，首次需手动安装，请勿先卸载。\n\n源码提交：{commit}。附 Android 6+ ARM32（android6-arm32-v7a）、ARM64（android6-arm64-v8a）及通用包（android6），均无 FFmpeg；Android 5 兼容通用包（android5）保留 FFmpeg。无原生库时 ARM 分包的可执行代码可能相同，分包仍由 Gradle ABI 输出生成，不通过重命名通用包代替。新版客户端按系统版本更新，旧客户端先经兼容包升级。附对应完整源码 ZIP（含 GPL-3.0 和第三方许可）、update.json、SHA256SUMS。已通过自动化测试、Release 静态检查和正式签名构建；电视真机兼容性由设备测试继续验证。\n\n构建要求与步骤见源码 kotlin-tv/AUTO_UPDATES.md；版本取自该标签的 Gradle 配置，不使用运行次数改写版本。\n''', encoding='utf-8')
+    changes = commit_changes(previous_release_tag(tag))
+    (out / 'release-notes.md').write_text(f'''hongguoTV {version}（versionCode {code}），Android 5.0+。\n\n本次变更：\n{changes}\n\n{NOTES}\n\n原发布证书签名，可同签名覆盖安装并保留本机记录。旧 0.9 更新器不识别 API21 元数据，首次需手动安装，请勿先卸载。\n\n源码提交：{commit}。附 Android 6+ ARM32（android6-arm32-v7a）、ARM64（android6-arm64-v8a）及通用包（android6），均无 FFmpeg；Android 5 兼容通用包（android5）保留 FFmpeg。无原生库时 ARM 分包的可执行代码可能相同，分包仍由 Gradle ABI 输出生成，不通过重命名通用包代替。新版客户端按系统版本更新，旧客户端先经兼容包升级。附对应完整源码 ZIP（含 GPL-3.0 和第三方许可）、update.json、SHA256SUMS。已通过自动化测试、Release 静态检查和正式签名构建；电视真机兼容性由设备测试继续验证。\n\n构建要求与步骤见源码 kotlin-tv/AUTO_UPDATES.md；版本取自该标签的 Gradle 配置，不使用运行次数改写版本。\n''', encoding='utf-8')
     return data, [*apks, source, manifest, checks]
+
+
+def previous_release_tag(tag):
+    """上一个已发布的本机版本标签；没有时返回 None。"""
+    tags = [t for t in run('git', 'tag', '--list', 'kotlin-v*', '--sort=-v:refname').split() if t != tag]
+    return tags[0] if tags else None
+
+
+def commit_changes(previous):
+    """把两个发布标签之间的提交整理成 Release 的「本次变更」，避免每版说明一模一样。"""
+    args = ['log', '--no-merges', '--pretty=format:- %s']
+    args.append(f'{previous}..HEAD' if previous else '-30')
+    text = run('git', *args).strip()
+    return text or '- 维护性更新，无用户可见变化'
 
 
 def released_native_version(tag):

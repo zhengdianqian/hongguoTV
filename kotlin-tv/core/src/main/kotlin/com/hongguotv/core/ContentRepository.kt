@@ -152,6 +152,8 @@ class StreamLadder(val renditions: List<Rendition>) {
     }
 }
 
+private class WebsitePageException : IOException("网页没有内容数据")
+
 class ContentHttpException(val statusCode: Int) : IOException("内容请求失败（HTTP $statusCode）")
 
 private class PlaybackModelRejectedException(val code: Int) : IOException("播放接口暂不可用（错误码 $code）")
@@ -189,6 +191,7 @@ constructor(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
             .cookieJar(MemoryCookies())
+            .dns(PinnedDns)
             .build(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession(),
@@ -224,15 +227,22 @@ constructor(
         val passback: String,
         val offset: Int?,
         val updatedAt: Long,
+        val hasMore: Boolean,
+        val identity: PlaybackDeviceSession.Profile,
     )
 
     private val searchCursors = linkedMapOf<Triple<ContentType, String, Int>, SearchCursor>()
+    private val appSearchRoutes = linkedSetOf<Pair<ContentType?, String>>()
+    private var searchSigner: Pair<PlaybackDeviceSession.Profile, Signer>? = null
+    // Search uses the registered anonymous identity, never cookies from an account client.
+    private val searchHttp by lazy { http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build() }
 
     private data class UpcomingPlaybackModel(val entry: JSONObject, val savedAt: Long)
 
     private val upcomingPlaybackModels = linkedMapOf<String, UpcomingPlaybackModel>()
     private val playbackModelOwner = Any()
     private val requestedPlaybackModels = linkedSetOf<String>()
+    private val upstreamSourceMemory = UpstreamSourceMemory()
 
     // 构造并执行内容请求，统一检查 HTTP 状态和响应大小；仅按规则重试临时故障。
     private fun text(
@@ -305,7 +315,8 @@ constructor(
 
     /** 单集播放协议使用真实 Gorgon/Argus/Ladon；不能混用旧 Medusa 签名或账户 Cookie。 */
     private fun singleVideoModel(id: String, identity: PlaybackDeviceSession.Profile,
-        trace: PlaybackRequestTrace, client: OkHttpClient): JSONObject {
+        trace: PlaybackRequestTrace, client: OkHttpClient,
+        host: String = PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0)): JSONObject {
         val now = clock()
         val allowed = setOf("ac", "channel", "aid", "app_name", "version_code", "version_name",
             "device_platform", "os", "ssmix", "device_type", "device_brand", "language", "os_api",
@@ -316,7 +327,7 @@ constructor(
         val query = Signer.encode(profile.toSortedMap())
         val payload = """{"biz_param":{"need_all_video_definition":true,"video_platform":3},"content_type":1,"video_id":"$id"}""".toByteArray()
         val request = Request.Builder()
-            .url("https://${PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0)}/novel/player/video_model/v1/?$query")
+            .url("https://$host/novel/player/video_model/v1/?$query")
             .header("User-Agent", VendorConstants.VIDEO_UA.replace("/71332", "/73532"))
             .header("Accept", "application/json").header("Sdk-Version", "2").header("X-XS-From-Web", "0")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -586,16 +597,60 @@ constructor(
             .take(8)
     }
 
-    /** The public website now loads cross-category results through its JSON endpoint. */
+    /** Keep website pagination while available; blocked pages require a registered App search session. */
     fun searchAll(keyword: String, page: Int = 1, type: ContentType? = null): CatalogPage {
         require(keyword.isNotBlank() && keyword.length <= 80 && page in 1..100)
-        val raw =
-            RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(45)) {
-                text(
-                    "$site/api/search/result?query=${Signer.encode(keyword)}&page=$page",
-                    retryDelaysMillis = listOf(700L, 1500L),
-                )
+        return RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(45)) {
+            RequestScope.ensureActive()
+            val route = type to keyword
+            if (synchronized(appSearchRoutes) { route in appSearchRoutes }) {
+                appSearchAll(keyword, page, type)
+            } else {
+                try {
+                    websiteSearch(keyword, page, type)
+                } catch (error: IOException) {
+                    if (!error.isBlockedPage()) throw error
+                    RequestScope.ensureActive()
+                    synchronized(appSearchRoutes) {
+                        appSearchRoutes.add(route)
+                        while (appSearchRoutes.size > 100) appSearchRoutes.remove(appSearchRoutes.first())
+                    }
+                    // A website page number cannot be translated into an App cursor mid-search.
+                    if (page > 1) throw SearchSessionExpiredException()
+                    appSearchAll(keyword, page, type)
+                }
             }
+        }
+    }
+
+    private fun IOException.isBlockedPage() = this is WebsitePageException ||
+        (this is ContentHttpException && (statusCode == 403 || statusCode == 444))
+
+    private fun appSearchAll(keyword: String, page: Int, type: ContentType?): CatalogPage {
+        val results = (type?.let { listOf(it) } ?: ContentType.entries).mapNotNull {
+            RequestScope.ensureActive()
+            try {
+                appSearch(keyword, page, it)
+            } catch (missing: SearchTabMissingException) {
+                if (type != null) throw missing
+                null
+            } catch (error: ContentHttpException) {
+                throw SearchUnavailableException("备用搜索请求失败（HTTP ${error.statusCode}）", error)
+            }
+        }
+        if (results.isEmpty()) throw SearchUnavailableException("搜索服务未提供短剧或漫剧，请稍后重试")
+        return CatalogPage(
+            SearchPayload.prioritize(results.flatMap { it.items }.distinctBy { it.id }, keyword),
+            results.any { it.hasMore },
+        )
+    }
+
+    private fun websiteSearch(keyword: String, page: Int, type: ContentType?): CatalogPage {
+        val raw = text(
+            "$site/api/search/result?query=${Signer.encode(keyword)}&page=$page",
+            retryDelaysMillis = listOf(700L, 1500L),
+        )
+        if (raw.trimStart().startsWith("<")) throw WebsitePageException()
         val section =
             try {
                 JSONObject(raw)
@@ -622,99 +677,69 @@ constructor(
     }
 
     private fun appSearch(keyword: String, page: Int, type: ContentType): CatalogPage {
-        val values = VendorConstants.device.toMutableMap()
-        for (k in
-            listOf(
-                "version_code",
-                "manifest_version_code",
-                "update_version_code",
-                "pv_player",
-            )) values[k] = "72232"
+        RequestScope.ensureActive()
+        val identity = playbackSession.profile(searchHttp)
+        val values = identity.values.toMutableMap()
+        for (key in listOf("version_code", "manifest_version_code", "update_version_code", "pv_player"))
+            values[key] = "72232"
         values["version_name"] = "7.2.2.32"
-        values.putAll(
-            linkedMapOf(
-                "query" to keyword,
-                "count" to "20",
-                "offset" to ((page - 1) * 20).toString(),
-                "tab_type" to type.searchTab.toString(),
-                "bookshelf_search_plan" to "4",
-                "use_correct" to "true",
-                "user_is_login" to "0",
-            )
-        )
-        val cursor =
-            synchronized(searchCursors) {
-                val now = clock()
-                searchCursors.entries.removeAll {
-                    now - it.value.updatedAt > 300000 ||
-                        (page == 1 && it.key.first == type && it.key.second == keyword)
-                }
-                searchCursors[Triple(type, keyword, page - 1)]
+        // Playback binds its signer to a different version; keep search's process context separate.
+        val signer = synchronized(searchCursors) {
+            searchSigner?.takeIf { it.first === identity }?.second
+                ?: Signer(clock, values).also { searchSigner = identity to it }
+        }
+        val cursor = synchronized(searchCursors) {
+            val now = clock()
+            searchCursors.entries.removeAll {
+                now - it.value.updatedAt !in 0..300000 || it.value.identity !== identity ||
+                    (page == 1 && it.key.first == type && it.key.second == keyword)
             }
-        if (type == ContentType.COMIC && page > 1 && cursor == null)
-            throw SearchSessionExpiredException()
+            searchCursors[Triple(type, keyword, page - 1)]
+        }
+        if (page > 1 && cursor == null) throw SearchSessionExpiredException()
+        if (cursor != null && !cursor.hasMore) {
+            rememberSearchCursor(type, keyword, page, cursor.copy(updatedAt = clock()))
+            return CatalogPage(emptyList(), false)
+        }
+        values.putAll(linkedMapOf(
+            "query" to keyword,
+            "count" to "20",
+            "offset" to (cursor?.offset ?: ((page - 1) * 20)).toString(),
+            "tab_type" to type.searchTab.toString(),
+            "bookshelf_search_plan" to "4",
+            "use_correct" to "true",
+            "user_is_login" to "0",
+        ))
         cursor?.let {
             if (it.searchId.isNotBlank()) values["search_id"] = it.searchId
             if (it.passback.isNotBlank()) values["passback"] = it.passback
-            it.offset
-                ?.takeIf { offset -> offset >= 0 }
-                ?.let { offset -> values["offset"] = offset.toString() }
         }
-        val signed =
-            signer.sign(
-                "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
-                values,
-            )
-        val data = JSONObject(text(signed.url, signed))
-        if (data.optInt("code", -1) != 0) throw IOException("搜索接口暂不可用")
-        val tabs =
-            data.optJSONArray("search_tabs")
-                ?: data.optJSONObject("data")?.optJSONArray("search_tabs")
-                ?: throw IOException("搜索格式异常")
-        val tab =
-            tabs.objects().firstOrNull { it.optInt("tab_type") == type.searchTab }
-                ?: throw IOException("${type.label}搜索暂不可用")
-        val list = mutableListOf<Series>()
-        for (cell in (tab.optJSONArray("data") ?: JSONArray()).objects()) {
-            val cells = mutableListOf(cell)
-            runCatching { JSONObject(cell.str("lynx_data")).optJSONArray("cell_data")?.objects() }
-                .getOrNull()
-                ?.let { cells.addAll(it) }
-            for (row in cells) {
-                val video = row.optJSONArray("video_data")?.objects()?.firstOrNull() ?: continue
-                val id =
-                    video.str("series_id").ifEmpty {
-                        row.str("book_id").ifEmpty { row.str("search_result_id") }
-                    }
-                val title =
-                    row.optJSONObject("search_high_light")
-                        ?.optJSONObject("title")
-                        ?.str("text")
-                        .orEmpty()
-                        .ifEmpty { video.str("title").ifEmpty { row.str("cell_name") } }
-                val count = video.optInt("episode_cnt")
-                list +=
-                    Series(
-                        id,
-                        title,
-                        cleanUrl(video.str("cover").ifEmpty { video.str("cover_url") }),
-                        video.str("video_desc"),
-                        if (count > 0) "全 $count 集" else video.str("rec_text"),
-                        video.str("sub_title"),
-                    )
-            }
+        val signed = signer.sign(
+            "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
+            values,
+            identity = values,
+        )
+        val request = signedRequest(signed.url, signed).apply {
+            if (identity.cookie.isNotBlank()) header("Cookie", identity.cookie)
         }
+        val result = try {
+            SearchPayload.parse(fetchOnce(request, searchHttp, refreshTicket = false), type, keyword)
+        } catch (missing: SearchTabMissingException) {
+            rememberSearchCursor(type, keyword, page, SearchCursor("", "", null, clock(), false, identity))
+            throw missing
+        }
+        rememberSearchCursor(type, keyword, page, SearchCursor(
+            result.searchId, result.passback, result.nextOffset, clock(), result.hasMore, identity,
+        ))
+        return CatalogPage(result.items, result.hasMore && page < 100)
+    }
+
+    private fun rememberSearchCursor(type: ContentType, keyword: String, page: Int, cursor: SearchCursor) {
         synchronized(searchCursors) {
-            searchCursors[Triple(type, keyword, page)] =
-                SearchCursor(
-                    tab.str("search_id"),
-                    tab.str("passback"),
-                    tab.str("next_offset").toIntOrNull(),
-                    clock(),
-                )
+            RequestScope.ensureActive()
+            searchCursors[Triple(type, keyword, page)] = cursor
             while (searchCursors.size > 100) searchCursors.remove(searchCursors.keys.first())
         }
-        return CatalogPage(valid(list), tab.optBoolean("has_more", false) && page < 100)
     }
 
     private val producerCredits = linkedMapOf<String, ProducerCredit>()
@@ -723,11 +748,41 @@ constructor(
         require(ids.all { it.matches(Regex("[0-9]{1,30}")) })
         val result = synchronized(producerCredits) { producerCredits.filterKeys { it in ids } }.toMutableMap()
         for (batch in ids.distinct().filterNot { it in result }.chunked(20)) {
-            val signed = signer.sign(
-                "https://api5-normal-sinfonlinec.fqnovel.com/reading/bookapi/multi-detail/v1/",
-                VendorConstants.device + mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
+            // 制作方接口偶尔单线路不可达：按接口线路依次回退，全部失败只丢这一批，不阻塞详情页。
+            val hosts = listOf(
+                "api5-normal-sinfonlinec.fqnovel.com",
+                "api5-normal-sinfonlineb.fqnovel.com",
+                "api5-normal-sinfonlinea.fqnovel.com",
             )
-            val rows = Producers.parse(JSONObject(text(signed.url, signed))).filterKeys { it in batch }
+            var rows: Map<String, ProducerCredit> = emptyMap()
+            var emptyBody = false
+            for (host in hosts) {
+                val signed = signer.sign(
+                    "https://$host/reading/bookapi/multi-detail/v1/",
+                    VendorConstants.device + mapOf("book_id" to batch.joinToString(","), "book_type" to "2"),
+                )
+                try {
+                    val body = text(signed.url, signed)
+                    // 空响应和线路级故障一样换下一条线路；只有全部线路都为空才按可重试的空内容错误上抛。
+                    if (body.isBlank()) {
+                        emptyBody = true
+                        rows = emptyMap()
+                        continue
+                    }
+                    rows = Producers.parse(JSONObject(body)).filterKeys { it in batch }
+                    emptyBody = false
+                    break
+                } catch (failure: IOException) {
+                    RequestScope.ensureActive()
+                    rows = emptyMap()
+                    // 只有线路级故障才换 host；业务错误直接上抛，避免重复请求掩盖真实原因。
+                    val routeFailure = failure is java.net.SocketTimeoutException ||
+                        failure is java.net.ConnectException || failure is java.net.UnknownHostException
+                    if (!routeFailure) throw failure
+                }
+            }
+            // 三条线路都返回空内容时，按上游语义抛出可重试的空内容错误。
+            if (emptyBody && rows.isEmpty()) throw EmptyProducerResponseException()
             result.putAll(rows)
             synchronized(producerCredits) {
                 producerCredits.putAll(rows)
@@ -832,14 +887,87 @@ constructor(
         throw IOException("相关作品暂时无法加载，请重试", failure)
     }
 
+    /**
+     * 官方同系列分季列表：`plan/v` 的 `single_col_same_ip_series` 一次返回整组季，
+     * 不像普通列表那样分页。失败抛出的异常交给界面提示，不猜测其他季。
+     */
+    fun seriesSeasons(id: String): List<SeriesSeason> {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        var failure: Exception? = null
+        val values =
+            VendorConstants.device.toMutableMap().apply {
+                for (key in
+                    listOf(
+                        "version_code",
+                        "manifest_version_code",
+                        "update_version_code",
+                        "pv_player",
+                    )) put(key, "72232")
+                put("version_name", "7.2.2.32")
+                putAll(
+                    mapOf(
+                        "scene" to "10",
+                        "from" to "single_col_same_ip_series",
+                        "offset" to "0",
+                        "limit" to "0",
+                        "total_chapter_num" to "0",
+                        "current_chapter_num" to "0",
+                        "post_id" to "0",
+                        "is_horizontal_screen" to "false",
+                        "bookstore_tab" to "0",
+                        "bookstore_tab_type" to "0",
+                        "book_id" to id,
+                        "filter_ids" to id,
+                        "device_level" to "3",
+                    )
+                )
+            }
+        for (host in
+            listOf(
+                "api5-normal-sinfonlinec.fqnovel.com",
+                "api5-normal-hl.fqnovel.com",
+                "api5-normal-lf.fqnovel.com",
+            )) {
+            try {
+                val request = signer.sign("https://$host/reading/bookapi/plan/v", values)
+                val raw = text(request.url, request)
+                if (raw.isBlank()) {
+                    failure = IOException("分季接口暂无响应")
+                    continue
+                }
+                return RelatedWorks.parseSeasons(raw, id)
+            } catch (problem: Exception) {
+                if (Thread.currentThread().isInterrupted) throw problem
+                failure = problem
+            }
+        }
+        throw IOException("分季列表暂时无法加载，请重试", failure)
+    }
+
     fun detail(id: String): Detail = warmDetails.take(id) ?: fetchDetail(id)
 
-    private fun fetchDetail(id: String): Detail {
+    private fun Series.listedCount() = Regex("""全\s*(\d+)\s*集""").matchEntire(badge)
+        ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    fun detail(series: Series): Detail {
+        val cached = warmDetails.take(series.id) ?: return fetchDetail(series.id, series)
+        if (cached.series.title.isNotBlank()) return cached
+        val minimum = series.listedCount()
+        return if (cached.episodes.size >= minimum) cached.copy(series = series)
+            else Detail(series, directoryEpisodes(series.id, minimum))
+    }
+
+    private fun fetchDetail(id: String, selected: Series = Series(id, "")): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val o =
+        val o = try {
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
                 ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+        } catch (error: IOException) {
+            if (!error.isBlockedPage()) throw error
+            RequestScope.ensureActive()
+            return Detail(selected, directoryEpisodes(id, selected.listedCount()))
+        }
         // Since 2026-11-27 the website can expose only three obfuscated preview IDs.
         // Keep its metadata, but obtain the complete ordered directory from the App API.
         val episodes = EpisodeDirectory.fromWeb(o)
@@ -852,7 +980,7 @@ constructor(
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(15)) {
             val transport = http.newBuilder().connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(8, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS).build()
-            var failure: IOException? = null
+            val failures = mutableListOf<IOException>()
             // Existing browsing signature: no account login or playback-device registration.
             for (host in listOf("api5-normal-sinfonlinea.fqnovel.com", "api5-normal-sinfonlineb.fqnovel.com")) {
                 RequestScope.ensureActive()
@@ -864,10 +992,15 @@ constructor(
                     return@withDeadline EpisodeDirectory.parse(body, expectedCount)
                 } catch (problem: IOException) {
                     RequestScope.ensureActive()
-                    failure = problem
+                    failures += problem
                 }
             }
-            throw IOException("完整分集暂不可用，请稍后重试", failure)
+            // A second node can recover a stale rejection. Only classify the directory as
+            // unavailable when every node explicitly rejected this title; timeouts remain retryable.
+            if (failures.all { it is EpisodeDirectoryUnavailableException }) throw failures.first()
+            throw IOException("完整分集暂不可用，请稍后重试", failures.last()).apply {
+                failures.dropLast(1).forEach(::addSuppressed)
+            }
         }
 
     /**
@@ -1005,6 +1138,7 @@ constructor(
         metadataAhead: List<String> = emptyList(),
         speculative: Boolean = false,
         acceptable: (Rendition) -> Boolean = { true },
+        preferredQuality: Int? = null,
         onPrimaryEmpty: (() -> Unit)? = null,
     ): StreamLadder =
         RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(if (speculative) 2 else 8)) {
@@ -1013,11 +1147,13 @@ constructor(
             val pinnedHost = PlaybackRoutePreference.host()
             val pinnedRoute = pinnedHost?.let { PlaybackRoutes.Route(single = false, host = it) }
             fun read(identity: PlaybackDeviceSession.Profile): StreamLadder = try {
-                mobileStreamLadder(id, identity, speculative, acceptable, onPrimaryEmpty, pinnedHost).also {
-                    RequestScope.ensureActive()
-                    if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
-                    identity.recordPlayableModel()
-                }
+                val built = mobileStreamLadder(id, identity, speculative, acceptable, onPrimaryEmpty, pinnedHost)
+                RequestScope.ensureActive()
+                if (!speculative && pinnedRoute != null) identity.routes.success(pinnedRoute, clock())
+                identity.recordPlayableModel()
+                // 预取同样补首选清晰度：单集接口常只给 720P，跳过补档会让自动下一集永远停在 720P。
+                if (preferredQuality == null) built
+                else addPreferredQuality(built, id, identity, pinnedHost, preferredQuality, acceptable)
             } catch (failure: IOException) {
                 RequestScope.ensureActive()
                 if (!speculative && pinnedRoute != null && (PlayRetryPlan.temporary(failure) || modelTimedOut(failure))) {
@@ -1037,6 +1173,193 @@ constructor(
                 }
             }
         }
+
+    /**
+     * 生产播放入口：主路径（当前 App v5 + 备用线路 + 身份恢复）失败后，按 aston314/hongguo-tv
+     * 的片源目录补充尝试 video_tab / mobile-v5 / single-registered / legacy-batch 四条协议族。
+     * 补充层只读现有匿名身份、不注册新设备、不持久化失败身份；全部失败仍抛出主路径原始异常，
+     * 保证既有错误诊断与手动重试语义不变。
+     */
+    fun streamLadderWithUpstreamSources(
+        id: String,
+        seriesId: String? = null,
+        metadataAhead: List<String> = emptyList(),
+        speculative: Boolean = false,
+        acceptable: (Rendition) -> Boolean = { true },
+        preferredQuality: Int? = null,
+        onPrimaryEmpty: (() -> Unit)? = null,
+    ): StreamLadder {
+        return try {
+            streamLadderWithCompatibility(id, metadataAhead, speculative, acceptable, preferredQuality, onPrimaryEmpty)
+        } catch (primary: IOException) {
+            RequestScope.ensureActive()
+            if (speculative || !upstreamCanHelp(primary)) throw primary
+            val before = playbackSession.existing()
+            try {
+                upstreamSourceLadder(id, seriesId ?: id, acceptable, primary)
+            } catch (fallback: IOException) {
+                RequestScope.ensureActive()
+                // 补充片源全部空响应时，才尝试一次「同 vid 验证后才采纳」的确认式身份恢复；
+                // 候选身份若不能播放当前集，就不切换、不持久化，避免污染整季未看剧集。
+                if (fallback is EmptyPlaybackResponseException && fallback.allPlaybackModelsEmpty && before != null) {
+                    var verifiedLadder: StreamLadder? = null
+                    val replacement = playbackSession.recoverEmptyModelsVerified(http, before) { candidate ->
+                        try {
+                            verifiedLadder = upstreamSourceLadder(id, seriesId ?: id, acceptable, fallback, candidate)
+                            true
+                        } catch (_: IOException) {
+                            false
+                        }
+                    }
+                    if (replacement != null && verifiedLadder != null) {
+                        primary.addSuppressed(fallback)
+                        return verifiedLadder as StreamLadder
+                    }
+                }
+                primary.addSuppressed(PlaybackDiagnosticException("upstream-sources=exhausted"))
+                primary.addSuppressed(fallback)
+                throw primary
+            }
+        }
+    }
+
+    /** 业务拒绝、限流与服务端退避不切换协议族，避免把配额错误放大成全线路探测。 */
+    private fun upstreamCanHelp(problem: IOException): Boolean =
+        when (problem) {
+            is EmptyPlaybackResponseException -> true
+            is PlaybackServiceBackoffException -> false
+            is PlaybackModelRejectedException -> problem.code == 100103
+            is PlaybackSourceException -> when (problem.reason) {
+                PlaybackSourceException.Reason.REJECTED -> false
+                PlaybackSourceException.Reason.HTTP_REJECTED -> problem.upstreamCode !in setOf(401, 403, 429)
+                else -> true
+            }
+            is ContentHttpException -> problem.statusCode in setOf(408, 500, 502, 503, 504)
+            is SocketTimeoutException -> true
+            is java.net.SocketException -> true
+            is java.net.UnknownHostException -> true
+            is InterruptedIOException -> problem.message in setOf("timeout", "deadline reached")
+            else -> false
+        }
+
+    private fun upstreamSourceLadder(
+        id: String,
+        seriesId: String,
+        acceptable: (Rendition) -> Boolean,
+        primary: IOException,
+        identity: PlaybackDeviceSession.Profile? = null,
+    ): StreamLadder {
+        val profile = identity ?: playbackSession.existing() ?: throw PlaybackNotReadyException()
+        val plan = upstreamSourceMemory.plan(UpstreamSourceMemory.key(seriesId, "auto", 0))
+        val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+        val tried = mutableListOf<String>()
+        var lastFailure: IOException = primary
+        return RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(5)) {
+            val deadline = RequestScope.deadlineAtMost(Long.MAX_VALUE)
+            for (source in plan.order) {
+                RequestScope.ensureActive()
+                if (System.nanoTime() >= deadline) break
+                tried += source.tag
+                val model = try {
+                    when (source.provider) {
+                        UpstreamProvider.VIDEO_TAB ->
+                            tabVideoModel(id, profile, PlaybackRequestTrace(), transport,
+                                strict = true, mobileV5 = true, host = source.host)
+                                ?.optJSONObject("video_model")
+                                ?: throw EmptyPlaybackResponseException("upstream=${source.tag}")
+
+                        UpstreamProvider.MOBILE_V5 ->
+                            return@withDeadline MobilePlayback.ladder(
+                                id, profile.values, http, MobilePlayback.signer, clock(),
+                                host = source.host, acceptable = acceptable,
+                            ).also {
+                                plan.observe(source, true)
+                                profile.recordPlayableModel()
+                            }
+
+                        UpstreamProvider.SINGLE_REGISTERED ->
+                            singleVideoModel(id, profile, PlaybackRequestTrace(), transport, host = source.host)
+                                .optJSONObject("video_model")
+                                ?: throw EmptyPlaybackResponseException("upstream=${source.tag}")
+
+                        UpstreamProvider.LEGACY_BATCH -> {
+                            val payload = """{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]},"dr_scene":"player"}""".toByteArray()
+                            val request = playbackRequest("https://${source.host}${source.path}", profile, body = payload)
+                            val body = fetchPlaybackModel(request, transport, PlaybackRequestTrace(), PlaybackRequestTrace.Stage.POST)
+                            val root = try { JSONObject(body) } catch (_: Exception) {
+                                throw PlaybackSourceException(PlaybackSourceException.Reason.INVALID_RESPONSE)
+                            }
+                            PlaybackModels.checkStatus(root)
+                            val data = root.optJSONObject("data")
+                                ?: throw EmptyPlaybackResponseException("upstream=${source.tag}")
+                            val entry = data.optJSONObject("1004")?.optJSONObject(id) ?: data.optJSONObject(id)
+                            PlaybackModels.objectValue(entry?.opt("video_model"))
+                                ?: throw EmptyPlaybackResponseException("upstream=${source.tag}")
+                        }
+                    }
+                } catch (problem: IOException) {
+                    RequestScope.ensureActive()
+                    plan.observe(source, false)
+                    lastFailure = problem
+                    continue
+                } catch (problem: RuntimeException) {
+                    RequestScope.ensureActive()
+                    plan.observe(source, false)
+                    lastFailure = IOException("上游片源解析失败", problem)
+                    continue
+                }
+                val ladder = try {
+                    val rows = PlaybackModels.renditions(model)
+                    if (rows.isEmpty()) throw PlaybackSourceException(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE)
+                    MobilePlayback.compatibleLadder(model, transport, rows, acceptable)
+                } catch (problem: IOException) {
+                    RequestScope.ensureActive()
+                    plan.observe(source, false)
+                    lastFailure = problem
+                    continue
+                } catch (problem: RuntimeException) {
+                    RequestScope.ensureActive()
+                    plan.observe(source, false)
+                    lastFailure = IOException("上游片源解析失败", problem)
+                    continue
+                }
+                plan.observe(source, true)
+                profile.recordPlayableModel()
+                return@withDeadline ladder
+            }
+            throw lastFailure.apply {
+                addSuppressed(PlaybackDiagnosticException("upstream-tried=${tried.joinToString(",")}"))
+            }
+        }
+    }
+
+    /** 单集接口常只给 720P，而列表接口有 1080P：缺首选清晰度时单独补一次，失败绝不替换可播列表。 */
+    private fun addPreferredQuality(
+        ladder: StreamLadder,
+        id: String,
+        profile: PlaybackDeviceSession.Profile,
+        pinnedHost: String?,
+        preferredQuality: Int,
+        acceptable: (Rendition) -> Boolean,
+    ): StreamLadder {
+        if (ladder.renditions.any { it.quality == preferredQuality && acceptable(it) }) return ladder
+        val now = System.nanoTime()
+        val limit = RequestScope.deadlineAtMost(now + TimeUnit.MILLISECONDS.toNanos(1200))
+        if (limit - now < TimeUnit.MILLISECONDS.toNanos(200)) return ladder
+        return try {
+            RequestScope.withDeadline(limit) {
+                val host = pinnedHost ?: PlayRetryPlan.host(0)
+                val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+                val model = tabVideoModel(id, profile, transport = transport, strict = true, mobileV5 = true, host = host)
+                    ?.optJSONObject("video_model") ?: return@withDeadline ladder
+                val upgrades = PlaybackModels.renditions(model).filter { it.quality == preferredQuality && acceptable(it) }
+                if (upgrades.isEmpty()) ladder else StreamLadder(ladder.renditions + upgrades)
+            }
+        } catch (_: IOException) {
+            RequestScope.ensureActive()
+            ladder
+        }
+    }
 
     private fun mobileStreamLadder(
         id: String,
@@ -1063,6 +1386,9 @@ constructor(
             } catch (_: EmptyPlaybackResponseException) {
                 // 自动线路下主线路与视频 tab 都为空时，再按备用线路逐条尝试播放接口：
                 // 旧实现到此直接失败，导致「自动」始终空响应、必须手动固定线路才能播放。
+                // 逐条尝试覆盖上游 0.16.30 的 LF 当前播放接口回退（GET 与 POST 在同一主机上可能不同）。
+                var finalEmpty: EmptyPlaybackResponseException? = null
+                var lastHost: String? = null
                 if (pinnedHost == null && !speculative) {
                     var lastFailure: IOException? = null
                     for (host in PlaybackHostMemory.automaticOrder().filter { it != startHost }) {
@@ -1081,19 +1407,34 @@ constructor(
                             if (problem !is EmptyPlaybackResponseException && !unsupported &&
                                 !PlayRetryPlan.temporary(problem)) {
                                 problem.addSuppressed(empty)
+                                problem.addSuppressed(
+                                    PlaybackDiagnosticException(
+                                        "video-tab ${trace.summary()} alternate-model=${PlayRetryPlan.tag(host)}"
+                                    )
+                                )
                                 throw problem
                             }
                             lastFailure = problem
+                            lastHost = host
                         }
                     }
                     if (lastFailure != null && lastFailure !is EmptyPlaybackResponseException) {
                         lastFailure.addSuppressed(empty)
+                        // 临时故障在最后一条备用线路耗尽后才抛出：补记失败宿主，诊断与立即抛出路径一致。
+                        lastFailure.addSuppressed(
+                            PlaybackDiagnosticException(
+                                "video-tab ${trace.summary()} alternate-model=${lastHost?.let(PlayRetryPlan::tag) ?: "none"}"
+                            )
+                        )
                         throw lastFailure
                     }
+                    finalEmpty = lastFailure as? EmptyPlaybackResponseException
                 }
                 throw EmptyPlaybackResponseException(empty.detail, allPlaybackModelsEmpty = true).apply {
                     addSuppressed(empty)
-                    addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}"))
+                    finalEmpty?.let(::addSuppressed)
+                    val finalModel = lastHost?.let { " alternate-model=${PlayRetryPlan.tag(it)}/empty" } ?: ""
+                    addSuppressed(PlaybackDiagnosticException("video-tab-empty ${trace.summary()}$finalModel"))
                 }
             } catch (fallback: IOException) {
                 val failure = if (fallback is ContentHttpException)
@@ -1165,6 +1506,14 @@ constructor(
                 tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = alternateHost)
             } catch (alternate: IOException) {
                 RequestScope.ensureActive()
+                if (first is EmptyPlaybackResponseException && alternate is EmptyPlaybackResponseException) {
+                    // Confirm the final configured route before treating the round as all empty.
+                    if (System.nanoTime() >= deadline) {
+                        throw InterruptedIOException("deadline reached").apply { addSuppressed(alternate) }
+                    }
+                    val finalHost = PlayRetryPlan.host(2)
+                    return tabVideoModel(id, profile, trace, transport, strict = true, mobileV5 = true, host = finalHost) to finalHost
+                }
                 if (!firstTimedOut || alternate is ContentHttpException || alternate is PlaybackSourceException ||
                     alternate is PlaybackServiceBackoffException) {
                     if (first !== alternate) alternate.addSuppressed(first)
@@ -1713,7 +2062,7 @@ constructor(
         @Volatile var deviceStore: PlayerDeviceStore? = null
         fun extractRouter(html: String): JSONObject {
             val marker = html.indexOf("_ROUTER_DATA")
-            if (marker < 0) throw IOException("页面没有内容数据")
+            if (marker < 0) throw WebsitePageException()
             val first = html.indexOf('{', marker)
             if (first < 0) throw IOException("页面数据格式错误")
             var depth = 0
