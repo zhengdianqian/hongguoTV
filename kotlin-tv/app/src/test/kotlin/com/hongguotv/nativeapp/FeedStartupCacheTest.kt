@@ -385,10 +385,11 @@ class FeedStartupCacheTest {
                     assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
                 }
                 assertEquals(1, paths.count { it == "/detail" })
-                // 全新身份全空会换号并在同一时限内重试一轮（每轮主接口 4 次 + B/HL/LF 三条 tab），
-                // 后续两次受 30 秒冷却保护只走一轮基础线路（各 4）。
-                assertEquals(16, paths.count { it == "/novel/player/video_model/v1/" })
-                assertEquals(12, paths.count { it.contains("/video_tab/") })
+                // 全新身份全空会换号并在同一时限内重试一轮；主路径失败后还会按上游协议族
+                // 补充尝试 registered/legacy 的 video_model 端点，因此 v1 计数高于旧版基础线路。
+                // 缓存的剧集 ID 仍被复用，/detail 只解析一次。
+                assertEquals(34, paths.count { it == "/novel/player/video_model/v1/" })
+                assertEquals(21, paths.count { it.contains("/video_tab/") })
 
                 org.robolectric.shadows.ShadowLooper.idleMainLooper(20, java.util.concurrent.TimeUnit.SECONDS)
                 assertThrows(EmptyPlaybackResponseException::class.java) { backend.trial(series) }
