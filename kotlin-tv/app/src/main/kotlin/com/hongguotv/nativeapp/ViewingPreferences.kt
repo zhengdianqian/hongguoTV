@@ -2,6 +2,7 @@
 package com.hongguotv.nativeapp
 
 import com.hongguotv.core.PlaybackRouteTag
+import com.hongguotv.core.EgressMode
 
 internal enum class VideoDecoderMode(val label: String) {
     AUTOMATIC("硬解优先（自动回退）"),
@@ -23,6 +24,7 @@ internal data class ViewingPreferences(
     val showNetworkSpeed: Boolean = false,
     /** 固定国内 DNS（223.5.5.5 / 223.6.6.6）解析本应用的接口域名，失败自动回退系统解析。 */
     val pinnedDns: Boolean = true,
+    val egressMode: EgressMode = EgressMode.AUTO,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -34,6 +36,8 @@ internal data class ViewingPreferences(
             val decoderMode = VideoDecoderMode.entries.firstOrNull { it.name == values["videoDecoderMode"] }
             val route = PlaybackRouteTag.entries.firstOrNull { it.name == values["playbackRouteTag"] }
                 ?: PlaybackRouteTag.AUTO
+            val egress = EgressMode.entries.firstOrNull { it.name == values["egressMode"] }
+                ?: EgressMode.AUTO
             return ViewingPreferences(
                 number("startupTab", 0..8, if (values["startupPage"] == 1) 4 else 0),
                 values["homeAutoplay"] as? Boolean ?: true, number("clockMode", 0..2, 1),
@@ -45,6 +49,7 @@ internal data class ViewingPreferences(
                 values["seriesAutoplay"] as? Boolean ?: true,
                 values["showNetworkSpeed"] as? Boolean ?: false,
                 values["pinnedDns"] as? Boolean ?: true,
+                egress,
             )
         }
     }

@@ -90,7 +90,7 @@ internal class PublicFeedBackend(
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
-            .dns(PinnedDns)
+            .dns(DnsPolicy.dns)
             .build(),
     account: AccountCredentials? = null,
     private val startupCache: FeedStartupCache? = null,
@@ -509,7 +509,7 @@ internal class Media3TrialPlayback(
     }
     private val items = linkedMapOf<String, MediaItem>()
     private val surface =
-        PlayerView(context).apply {
+        PlaybackSurface.playerView(context, rotation = 0).apply {
             useController = false
             isFocusable = false
             resizeMode = when (frame) {

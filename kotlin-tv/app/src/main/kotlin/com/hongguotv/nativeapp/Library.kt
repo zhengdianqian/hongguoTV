@@ -111,6 +111,14 @@ class Library(context: Context) {
             put("playbackRouteTag", value.name)
             PlaybackRoutePreference.pinned = value
         }
+    /** 出口协议；IPV4 用于半残 IPv6 网络。新建连接立即按当前偏好解析。 */
+    internal var egressMode: EgressMode
+        get() = viewing.egressMode
+        set(value) {
+            viewing = viewing.copy(egressMode = value)
+            put("egressMode", value.name)
+            EgressPreference.mode = value
+        }
     var homeAutoplay: Boolean
         get() = viewing.homeAutoplay
         set(value) {
@@ -197,6 +205,7 @@ class Library(context: Context) {
                         PlaybackRoutePreference.pinned = viewing.playbackRoute
                         // 本地设置加载完成后再接管解析；未加载前保持系统 DNS。
                         PinnedDns.enabled = viewing.pinnedDns
+                        EgressPreference.mode = viewing.egressMode
                         homes.putAll(cached)
                         homeSavedAt.putAll(stamps)
                         ready.forEach { it() }

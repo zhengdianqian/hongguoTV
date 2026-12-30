@@ -86,7 +86,7 @@ class ArtworkLoader(context: Context) {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
-            .dns(com.hongguotv.core.PinnedDns)
+            .dns(com.hongguotv.core.DnsPolicy.dns)
             .build()
     private val workers =
         Executors.newFixedThreadPool(if (lowRam) 1 else 2) { runnable ->
@@ -273,7 +273,8 @@ class ArtworkLoader(context: Context) {
     }
 
     /** Disk-only warming on the gradual worker: no bitmap allocation on startup. */
-    internal fun warm(url: String) {
+    internal fun warm(source: String) {
+        val url = artworkSources(source, android.os.Build.VERSION.SDK_INT).first()
         if (closed || !url.startsWith("https://") || disk.get(url) != null) return
         synchronized(signal) { if (jobs.isNotEmpty()) return }
         com.hongguotv.core.RequestScope.execute(http.newCall(Request.Builder().url(url).build())) { response ->
@@ -386,11 +387,23 @@ class ArtworkLoader(context: Context) {
     }
 
     private fun fetch(job: Job): Bitmap? {
+        for (url in artworkSources(job.key.url, android.os.Build.VERSION.SDK_INT)) {
+            if (job.cancelled) return null
+            try {
+                fetch(job, url)?.let { return it }
+            } catch (_: java.io.IOException) {
+                // Try the alternate format if the preferred CDN is unavailable.
+            }
+        }
+        return null
+    }
+
+    private fun fetch(job: Job, url: String): Bitmap? {
         val bytes =
-            disk.get(job.key.url)
+            disk.get(url)
                 ?: run {
                     if (job.cancelled) return null
-                    val call = http.newCall(Request.Builder().url(job.key.url).build())
+                    val call = http.newCall(Request.Builder().url(url).build())
                     job.call = call
                     if (job.cancelled) {
                         call.cancel()
@@ -410,7 +423,7 @@ class ArtworkLoader(context: Context) {
                             }
                         }
                         if (job.cancelled) return null
-                        out.toByteArray().also { disk.put(job.key.url, it) }
+                        out.toByteArray().also { disk.put(url, it) }
                     }
                 }
         if (job.cancelled) return null

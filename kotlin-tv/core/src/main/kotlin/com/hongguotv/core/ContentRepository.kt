@@ -125,7 +125,11 @@ data class Rendition(
  * All playable renditions of one episode. Capability-first selection: TV boxes commonly cap AVC
  * decoders at 1920x1088 with width/height checked independently, rejecting portrait sizes.
  */
-class StreamLadder(val renditions: List<Rendition>) {
+class StreamLadder(
+    val renditions: List<Rendition>,
+    /** Optional higher-quality sources, verified separately before the original ladder. */
+    val qualityUpgrades: List<Rendition> = emptyList(),
+) {
     // Ascending order: a greater element is the better tier (higher quality, h264 over others).
     // maxWithOrNull picks the best tier; minWithOrNull yields the closest-below fallback.
     private val better =
@@ -191,7 +195,7 @@ constructor(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
             .cookieJar(MemoryCookies())
-            .dns(PinnedDns)
+            .dns(DnsPolicy.dns)
             .build(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val playbackSession: PlaybackDeviceSession = PlaybackDeviceSession(),
@@ -425,7 +429,8 @@ constructor(
         playbackFailureGeneration++
     }
 
-    private fun router(url: String) = extractRouter(text(url)).getJSONObject("loaderData")
+    private fun router(url: String) = extractRouter(text(url)).optJSONObject("loaderData")
+        ?: throw WebsitePageException()
 
     private fun card(item: JSONObject): Series {
         val o = item.optJSONObject("video_data") ?: item
@@ -962,7 +967,7 @@ constructor(
         val o = try {
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
-                ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+                ?.optJSONObject("seriesDetail") ?: throw WebsitePageException()
         } catch (error: IOException) {
             if (!error.isBlockedPage()) throw error
             RequestScope.ensureActive()
@@ -1353,7 +1358,7 @@ constructor(
                 val model = tabVideoModel(id, profile, transport = transport, strict = true, mobileV5 = true, host = host)
                     ?.optJSONObject("video_model") ?: return@withDeadline ladder
                 val upgrades = PlaybackModels.renditions(model).filter { it.quality == preferredQuality && acceptable(it) }
-                if (upgrades.isEmpty()) ladder else StreamLadder(ladder.renditions + upgrades)
+                if (upgrades.isEmpty()) ladder else StreamLadder(ladder.renditions, upgrades)
             }
         } catch (_: IOException) {
             RequestScope.ensureActive()
@@ -1361,7 +1366,63 @@ constructor(
         }
     }
 
+    /** Fetches the tab model's alternative codecs after the primary ladder fails decoder checks. */
+    fun decoderFallbackLadder(id: String, acceptable: (Rendition) -> Boolean): StreamLadder? =
+        RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(3)) {
+            val profile = playbackSession.existing() ?: return@withDeadline null
+            val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).build()
+            val host = PlaybackRoutePreference.host() ?: PlayRetryPlan.host(0)
+            val model = tabVideoModel(id, profile, transport = transport, strict = true, mobileV5 = true, host = host)
+                ?.optJSONObject("video_model") ?: return@withDeadline null
+            val direct = PlaybackModels.renditions(model)
+            // The lower tab tiers can be ByteVC2 while its own codec endpoint offers standard HEVC.
+            // Negotiate even when a direct tier looks usable from metadata alone.
+            val compatible = if (PlaybackModels.fallback(model) == null) emptyList() else {
+                try {
+                    MobilePlayback.compatibleLadder(model, transport, acceptable = acceptable).renditions
+                } catch (failure: IOException) {
+                    RequestScope.ensureActive()
+                    if (direct.none(acceptable)) throw failure
+                    emptyList()
+                }
+            }
+            StreamLadder((compatible + direct).distinctBy { it.url })
+        }
+
+    /** Keep the absolute deadline shared while reserving some of it for the remaining hosts. */
+    private fun reserveModelRouteTime(transport: OkHttpClient): OkHttpClient {
+        val remaining = TimeUnit.NANOSECONDS.toMillis(RequestScope.deadlineAtMost(Long.MAX_VALUE) - System.nanoTime())
+        if (remaining < 600) return transport
+        val budget = remaining - minOf(2500L, remaining / 2)
+        val configured = transport.callTimeoutMillis.toLong()
+        return if (configured in 1..budget) transport
+        else transport.newBuilder().callTimeout(budget, TimeUnit.MILLISECONDS).build()
+    }
+
+    /** 主梯次全部被解码能力拒绝时，再取一次 tab 模型的兼容编码梯次（上游 0.16.38 修复）。 */
     private fun mobileStreamLadder(
+        id: String,
+        profile: PlaybackDeviceSession.Profile,
+        speculative: Boolean,
+        acceptable: (Rendition) -> Boolean,
+        onPrimaryEmpty: (() -> Unit)?,
+        pinnedHost: String?,
+    ): StreamLadder = try {
+        mobileStreamLadderInner(id, profile, speculative, acceptable, onPrimaryEmpty, pinnedHost)
+    } catch (problem: PlaybackSourceException) {
+        RequestScope.ensureActive()
+        if (speculative || problem.reason != PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE) throw problem
+        val compatible = try {
+            decoderFallbackLadder(id, acceptable)
+        } catch (alternate: IOException) {
+            RequestScope.ensureActive()
+            problem.addSuppressed(alternate)
+            null
+        }
+        compatible?.takeIf { it.renditions.isNotEmpty() } ?: throw problem
+    }
+
+    private fun mobileStreamLadderInner(
         id: String,
         profile: PlaybackDeviceSession.Profile,
         speculative: Boolean,
@@ -1370,8 +1431,9 @@ constructor(
         pinnedHost: String?,
     ): StreamLadder {
         val startHost = pinnedHost ?: PlaybackHostMemory.automaticOrder().first()
+        val primaryTransport = if (!speculative && pinnedHost == null) reserveModelRouteTime(http) else http
         return try {
-            MobilePlayback.ladder(id, profile.values, http, MobilePlayback.signer, clock(),
+            MobilePlayback.ladder(id, profile.values, primaryTransport, MobilePlayback.signer, clock(),
                 host = startHost, acceptable = acceptable)
                 .also { profile.recordPlayablePrimaryModel() }
         } catch (empty: EmptyPlaybackResponseException) {
@@ -1451,10 +1513,13 @@ constructor(
                 empty.addSuppressed(PlaybackDiagnosticException("video-tab-no-model ${trace.summary()}"))
                 throw empty
             }
-            val rows = PlaybackModels.renditions(model)
-            if (rows.isNotEmpty()) return MobilePlayback.compatibleLadder(model, transport, rows, acceptable)
+            try {
+                return MobilePlayback.compatibleLadder(model, transport, PlaybackModels.renditions(model), acceptable)
+            } catch (failure: PlaybackSourceException) {
+                if (failure.reason != PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE) throw failure
+            }
 
-            // The tab model can contain only bytevc2. The mobile model on the same host can supply HEVC.
+            // If the tab model and codec negotiation supply no native source, try the mobile model on that host.
             try {
                 MobilePlayback.ladder(
                     id, profile.values, http, MobilePlayback.signer, clock(), host = tabHost, acceptable = acceptable,
